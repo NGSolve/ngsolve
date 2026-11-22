@@ -157,16 +157,12 @@ namespace ngsfmm
     void EvaluateMP (BaseRegularMLExpansion & amp, Vec<3> pnt, Vec<3> nv, BareSliceVector<value_type> val) const override
     {
       auto & mp = this->Cast(amp);
+      auto grad = mp.EvaluateGradient (pnt);
       for (int i = 0; i < 3; i++)
-        {
-          Vec<3> ei = 0;
-          ei(i) = 1;
-          auto deri = mp.EvaluateDirectionalDerivative (pnt, ei);
-          if constexpr (!IsComplex<value_type>())
-            val.Slice(i,3) = Real(deri);
-          else
-            val.Slice(i,3) = deri;
-        }
+        if constexpr (!IsComplex<value_type>())
+          val.Slice(i,3) = Real(grad(i));
+        else
+          val.Slice(i,3) = grad(i);
     }
 
     int DeviceTargetMode () const override { return 2; }
@@ -352,13 +348,11 @@ namespace ngsfmm
       auto & mp = this->Cast(amp);
       Vec<6> mpval = Real(mp.Evaluate (pnt));
 
-      Mat<3,3> jacobi = 0.0;
+      Mat<3,3> jacobi;
+      // the dipoles (LameSource) feed only comps 3..5
+      auto grad = mp.EvaluateGradient(pnt, false);
       for (int k = 0; k < 3; k++)
-        {
-          auto ek = UnitVec<3>(k);
-          // the dipoles (LameSource) feed only comps 3..5
-          jacobi.Col(k) = Real(mp.EvaluateDirectionalDerivative(pnt, ek, false).Range(0,3));
-        }
+        jacobi.Col(k) = Real(grad(k).Range(0,3));
 
       val.Range(0,3) = 0;
       AddDisplacement (mpval, jacobi, pnt, val);

@@ -21,6 +21,11 @@ namespace ngsfmm
   template<int N, typename T>
   constexpr int VecLength<Vec<N, T>> = N;  // Specialization: Vec<N,T> has length N
 
+  // entry types of the P2MMoments path
+  template<typename T>
+  constexpr bool IsP2MEntry = std::is_same_v<T, Complex>;
+  template<int N>
+  constexpr bool IsP2MEntry<Vec<N, Complex>> = true;
 
 
   constexpr int FMM_SW = 4;
@@ -255,7 +260,7 @@ namespace ngsfmm
   
     void EvalOrders (double theta, double phi, FlatVector<entry_type> vals) const;
     
-    void Calc (Vec<3> x, FlatVector<complex_type> shapes);
+    void Calc (Vec<3> x, FlatVector<complex_type> shapes) const;
 
 
     void FlipZ ();    
@@ -451,6 +456,15 @@ namespace ngsfmm
                                      FlatMatrix<SIMD<double,FMM_SW>> legfunc,
                                      FlatVector<SIMD<std::complex<T>,FMM_SW>> exp_imphi);
 
+  // P2M for real kappa in double: mom(k) += singular coefficients of the charges w(:,k) at the
+  // batches x (relative to the center), i.e. their moments with the regular basis
+  constexpr int P2M_MAXORDER = 1024;
+  NGS_DLL_HEADER void P2MMoments (int order, double kappa, double scale, FlatArray<Vec<3,SIMD<double,FMM_SW>>> x,
+                                  SliceMatrix<SIMD<Complex,FMM_SW>> w, SliceMatrix<Complex> mom, LocalHeap & lh);
+  // res += coefficients of dipoles from the moments of the weights c (dx+i dy)/2, c (dx-i dy)/2, c dz
+  NGS_DLL_HEADER void P2MDipoleFinish (int order, double kappa, double scale, SliceMatrix<Complex> mp,
+                                       SliceMatrix<Complex> mm, SliceMatrix<Complex> mz, SliceMatrix<Complex> res);
+
 
   // besseljs3d: fmm/besseljs3d.hpp
 
@@ -608,6 +622,7 @@ namespace ngsfmm
     
     entry_type Eval (Vec<3> x) const;
     entry_type EvalDirectionalDerivative (Vec<3> x, Vec<3> d) const;
+    Vec<3,entry_type> EvalGradient (Vec<3> x) const;
 
     void AddCharge (Vec<3> x, entry_type c);
 
@@ -1362,6 +1377,83 @@ namespace ngsfmm
         return sum;
       }
 
+      // grad_p of Evaluate(p), the terms of EvaluateDeriv for d = e_x, e_y, e_z in one pass
+      Vec<3,entry_type> EvaluateGrad(Vec<3> p, bool with_dipoles = true) const
+      {
+        Vec<3,entry_type> sum(entry_type{0.0});
+        if (childs[0])
+        {
+            for (auto & child : childs)
+              sum += child->EvaluateGrad(p, with_dipoles);
+            return sum;
+        }
+
+        if (chargedipoles.Size())
+            throw Exception("EvaluateGrad not implemented for dipoles in SingularMLExpansion");
+
+        const real_type inv4pi = 1.0/(4*M_PI);
+        const complex_type kappa(mp.Kappa());
+        const simd_complex_type ikappa = complex_type(0,1)*kappa;
+
+        // only called after CalcMP, which makes the SIMD sources
+        Vec<3,simd_entry_type> vsum(simd_entry_type{0.0});
+        if (abs(mp.Kappa()) < 1e-12)
+          {
+            for (auto [x,c] : simd_charges)
+              {
+                auto delta = p-x;
+                auto rho = ToFMMReal(L2Norm(delta));
+                auto invrho = IfPos(rho, 1/rho, simd_real_type(0.0));
+                auto kc = simd_complex_type(-inv4pi*invrho*invrho*invrho) * c;
+                for (int k = 0; k < 3; k++)
+                  vsum(k) += simd_complex_type(ToFMMReal(delta(k))) * kc;
+              }
+            if (with_dipoles)
+              for (auto [x,n,c] : simd_dipoles)
+                {
+                  auto delta = p-x;
+                  auto rho = ToFMMReal(L2Norm(delta));
+                  auto invrho = IfPos(rho, 1/rho, simd_real_type(0.0));
+                  auto f = inv4pi*invrho*invrho*invrho;
+                  auto fdn = real_type(3)*f*invrho*invrho*ToFMMReal(InnerProduct(delta, n));
+                  for (int k = 0; k < 3; k++)
+                    vsum(k) += simd_complex_type(fdn*ToFMMReal(delta(k)) - f*ToFMMReal(n(k))) * c;
+                }
+          }
+        else
+          {
+            for (auto [x,c] : simd_charges)
+              {
+                auto delta = p-x;
+                auto rho = ToFMMReal(L2Norm(delta));
+                auto invrho = IfPos(rho, 1/rho, simd_real_type(0.0));
+                auto phase_factor = PhaseFactor(kappa, rho);
+                auto radial = inv4pi*phase_factor *
+                  (ikappa*invrho*invrho + simd_complex_type(-invrho*invrho*invrho, 0.0));
+                auto rc = radial * c;
+                for (int k = 0; k < 3; k++)
+                  vsum(k) += simd_complex_type(ToFMMReal(delta(k))) * rc;
+              }
+            if (with_dipoles)
+              for (auto [x,n,c] : simd_dipoles)
+                {
+                  auto delta = p-x;
+                  auto rho = ToFMMReal(L2Norm(delta));
+                  auto invrho = IfPos(rho, 1/rho, simd_real_type(0.0));
+                  auto ikr = rho*ikappa;
+                  auto factor = inv4pi*invrho*invrho*invrho*PhaseFactor(kappa, rho);
+                  auto fdn = factor * (ikr*(ikr+simd_complex_type(-3.0)) + simd_complex_type(3.0)) *
+                    (invrho*invrho*ToFMMReal(InnerProduct(delta, n)));
+                  auto fn = factor * (ikr+simd_complex_type(-1.0));
+                  for (int k = 0; k < 3; k++)
+                    vsum(k) += (fdn * ToFMMReal(delta(k)) + fn * ToFMMReal(n(k))) * c;
+                }
+          }
+        for (int k = 0; k < 3; k++)
+          sum(k) += HSum(vsum(k));
+        return sum;
+      }
+
       void CalcTotalSources()
       {
         total_sources = charges.Size() + dipoles.Size() + chargedipoles.Size();
@@ -1504,6 +1596,21 @@ namespace ngsfmm
         return sum;
       }
 
+      // device_order as EvaluateMP
+      Vec<3,entry_type> EvaluateMPGrad(Vec<3> p, int device_order = -1, bool with_dipoles = true) const
+      {
+        if (charges.Size() || dipoles.Size() || chargedipoles.Size() || !childs[0])
+          return device_order >= 0 && device_p2m ? Vec<3,entry_type>(entry_type{0.0}) : EvaluateGrad(p, with_dipoles);
+
+        if (L2Norm(p-center) > fmm_params.eval_separation*r)
+          return mp.Order() > device_order ? mp.EvalGradient(p-center) : Vec<3,entry_type>(entry_type{0.0});
+
+        Vec<3,entry_type> sum(entry_type{0.0});
+        for (auto & child : childs)
+          sum += child->EvaluateMPGrad(p, device_order, with_dipoles);
+        return sum;
+      }
+
       void Print (ostream & ost, size_t childnr = -1) const
       {
         if (childnr == -1)
@@ -1595,6 +1702,87 @@ namespace ngsfmm
       CollectTreeStatistics(const_cast<Node&>(root), stats);
     }
 
+    static constexpr bool fast_p2m = std::is_same_v<T_Kappa,double> && IsP2MEntry<entry_type>;
+
+    // P2M of the node's charges, dipoles and charge-dipoles via P2MMoments, the derivatives once per node
+    static void FastP2M (Node & node) requires fast_p2m
+    {
+      using TSR = SIMD<double,FMM_SW>;
+      using TSC = SIMD<Complex,FMM_SW>;
+      constexpr int K = VecLength<entry_type>;
+      auto comp = [](const auto & c, int k)
+      {
+        if constexpr (std::is_same_v<entry_type,Complex>) return c;
+        else return c(k);
+      };
+
+      int order = node.mp.Order();
+      double kappa = node.mp.Kappa(), scale = node.mp.Scale();
+      size_t nc = sqr(order+1), T = (order+1)*(order+2)/2;
+      size_t nch = node.simd_charges.Size(), ndi = node.simd_dipoles.Size(), ncd = node.simd_chargedipoles.Size();
+      bool dip = ndi+ncd > 0;
+      size_t nb = max({nch, ndi, ncd});
+      TempHeap lh(4*K*nc*sizeof(Complex) + nb*(4*K*sizeof(TSC) + sizeof(Vec<3,TSR>))
+                  + (16*T + 18*(order+1))*sizeof(TSR) + 4096);
+      FlatMatrix<Complex> mom((dip ? 4 : 1)*K, nc, lh);
+      mom = 0.0;
+      FlatArray<Vec<3,TSR>> x(nb, lh);
+      FlatMatrix<TSC> w(nb, 4*K, lh);
+      // columns col, col+K, col+2K: c (dx+i dy)/2, c (dx-i dy)/2, c dz
+      auto dipweights = [&](size_t b, size_t col, const auto & c, Vec<3,TSR> d)
+      {
+        for (int k = 0; k < K; k++)
+          {
+            TSC ck = comp(c,k);
+            w(b, col+k) = TSC(0.5*d(0), 0.5*d(1)) * ck;
+            w(b, col+K+k) = TSC(0.5*d(0), -0.5*d(1)) * ck;
+            w(b, col+2*K+k) = TSC(d(2), TSR(0.0)) * ck;
+          }
+      };
+
+      if (nch)
+        {
+          for (size_t b = 0; b < nch; b++)
+            {
+              auto & [xb,c] = node.simd_charges[b];
+              x[b] = xb-node.center;
+              for (int k = 0; k < K; k++) w(b,k) = comp(c,k);
+            }
+          P2MMoments (order, kappa, scale, x.Range(0,nch), w.Rows(0,nch).Cols(0,K), mom.Rows(0,K), lh);
+        }
+      if (ndi)
+        {
+          for (size_t b = 0; b < ndi; b++)
+            {
+              auto & [xb,d,c] = node.simd_dipoles[b];
+              x[b] = xb-node.center;
+              dipweights(b, 0, c, d);
+            }
+          P2MMoments (order, kappa, scale, x.Range(0,ndi), w.Rows(0,ndi).Cols(0,3*K), mom.Rows(K,4*K), lh);
+        }
+      if (ncd)
+        {
+          for (size_t b = 0; b < ncd; b++)
+            {
+              auto & [xb,c,d,c2] = node.simd_chargedipoles[b];
+              x[b] = xb-node.center;
+              for (int k = 0; k < K; k++) w(b,k) = comp(c,k);
+              dipweights(b, K, c2, d);
+            }
+          P2MMoments (order, kappa, scale, x.Range(0,ncd), w.Rows(0,ncd), mom, lh);
+        }
+      if (dip)
+        P2MDipoleFinish (order, kappa, scale, mom.Rows(K,2*K), mom.Rows(2*K,3*K), mom.Rows(3*K,4*K), mom.Rows(0,K));
+
+      auto coefs = node.mp.SH().Coefs();
+      for (size_t j = 0; j < nc; j++)
+        if constexpr (std::is_same_v<entry_type,Complex>)
+          coefs(j) += mom(0,j);
+        else
+          for (int k = 0; k < K; k++)
+            coefs(j)(k) += mom(k,j);
+    }
+
     void CalcMP() override
     {
       static Timer t("mptool compute singular MLMP"); RegionTimer rg(t);
@@ -1621,6 +1809,14 @@ namespace ngsfmm
               auto node = nodes_to_process[i];
               node->device_p2m = FMMDeviceGlue<SingularMLExpansion>::P2MOnDevice(*this, *node);
               if (node->device_p2m) return;
+              bool done = false;
+              if constexpr (fast_p2m)
+                if (node->mp.Order() <= P2M_MAXORDER)
+                  {
+                    FastP2M (*node);
+                    done = true;
+                  }
+              if (!done)
               {
                 using simd_acc_type = typename Node::simd_entry_type;
                 size_t ncoefs = node->mp.SH().Coefs().Size(), order = node->mp.Order();
@@ -2124,6 +2320,26 @@ namespace ngsfmm
         return sum;
       }
 
+      // device_order as Evaluate
+      Vec<3,elem_type> EvaluateGradient (Vec<3> p, int & device_order, bool with_dipoles = true) const
+      {
+        Vec<3,elem_type> sum(elem_type{0.0});
+
+        int childnum = 0;
+        if (p(0) > center(0)) childnum += 1;
+        if (p(1) > center(1)) childnum += 2;
+        if (p(2) > center(2)) childnum += 4;
+        if (childs[childnum])
+          sum = childs[childnum]->EvaluateGradient(p, device_order, with_dipoles);
+        else if ((device_order = this->device_order) < 0)
+          sum = mp.EvalGradient(p-center);
+
+        for (auto sn : singnodes)
+          sum += sn->EvaluateMPGrad(p, device_order, with_dipoles);
+
+        return sum;
+      }
+
       size_t NumItems () const { return targets.Size() + vol_targets.Size(); }
 
       void TraverseTree (const std::function<void(Node&)> & func)
@@ -2507,6 +2723,14 @@ namespace ngsfmm
         if (L2Norm(p-root.center) > root.r) return elem_type{0.0};
         int device_order = -1;
         return root.EvaluateDirectionalDerivative(p, d, device_order, with_dipoles);
+    }
+
+    // the three directional derivatives of EvaluateDirectionalDerivative in one pass
+    Vec<3,elem_type> EvaluateGradient (Vec<3> p, bool with_dipoles = true) const
+    {
+        if (L2Norm(p-root.center) > root.r) return Vec<3,elem_type>(elem_type{0.0});
+        int device_order = -1;
+        return root.EvaluateGradient(p, device_order, with_dipoles);
     }
 
   };
