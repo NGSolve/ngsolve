@@ -458,16 +458,16 @@ namespace ngsfmm
                                      FlatMatrix<SIMD<double,FMM_SW>> legfunc,
                                      FlatVector<SIMD<std::complex<T>,FMM_SW>> exp_imphi);
 
-  // P2M for real kappa, TR = double or float: mom(k) += singular coefficients of the charges w(:,k) at the
-  // batches x (relative to the center), i.e. their moments with the regular basis
+  // P2M, TR = double or float, kappa TK = double or Complex: mom(k) += singular coefficients of the charges
+  // w(:,k) at the batches x (relative to the center), i.e. their moments with the regular basis
   constexpr int P2M_MAXORDER = 1024;
-  template <typename TR>
-  NGS_DLL_HEADER void P2MMoments (int order, double kappa, double scale, FlatArray<Vec<3,SIMD<double,FMM_SW>>> x,
+  template <typename TR, typename TK>
+  NGS_DLL_HEADER void P2MMoments (int order, TK kappa, double scale, FlatArray<Vec<3,SIMD<double,FMM_SW>>> x,
                                   SliceMatrix<SIMD<std::complex<TR>,FMM_SW>> w, SliceMatrix<std::complex<TR>> mom,
                                   LocalHeap & lh);
   // res += coefficients of dipoles from the moments of the weights c (dx+i dy)/2, c (dx-i dy)/2, c dz
-  template <typename TR>
-  NGS_DLL_HEADER void P2MDipoleFinish (int order, double kappa, double scale, SliceMatrix<std::complex<TR>> mp,
+  template <typename TR, typename TK>
+  NGS_DLL_HEADER void P2MDipoleFinish (int order, TK kappa, double scale, SliceMatrix<std::complex<TR>> mp,
                                        SliceMatrix<std::complex<TR>> mm, SliceMatrix<std::complex<TR>> mz,
                                        SliceMatrix<std::complex<TR>> res);
 
@@ -1717,7 +1717,8 @@ namespace ngsfmm
       CollectTreeStatistics(const_cast<Node&>(root), stats);
     }
 
-    static constexpr bool fast_p2m = std::is_same_v<T_Kappa,double> && IsP2MEntry<entry_type>;
+    static constexpr bool fast_p2m = (std::is_same_v<T_Kappa,double> || std::is_same_v<T_Kappa,Complex>)
+                                     && IsP2MEntry<entry_type>;
 
     // P2M of the node's charges, dipoles and charge-dipoles via P2MMoments, the derivatives once per node
     static void FastP2M (Node & node) requires fast_p2m
@@ -1733,14 +1734,17 @@ namespace ngsfmm
       };
 
       int order = node.mp.Order();
-      double kappa = node.mp.Kappa(), scale = node.mp.Scale();
+      T_Kappa kappa = node.mp.Kappa();
+      double scale = node.mp.Scale();
       size_t nc = sqr(order+1), T = (order+1)*(order+2)/2;
       size_t nch = node.simd_charges.Size(), ndi = node.simd_dipoles.Size(), ncd = node.simd_chargedipoles.Size();
       bool dip = ndi+ncd > 0;
       size_t nb = max({nch, ndi, ncd});
+      // P2MGroup: 16 T accumulators, scratch of 2 batches (2*4+rw)(order+1), rw = 2 for a complex radial;
       // the last order+2: the exponents of besseljs3d
+      constexpr int rw = std::is_same_v<T_Kappa,double> ? 1 : 2;
       TempHeap lh(4*K*nc*sizeof(complex_type) + nb*(4*K*sizeof(TSC) + sizeof(Vec<3,TSR>))
-                  + (16*T + 18*(order+1) + order+2)*sizeof(TSRT) + 4096);
+                  + (16*T + 2*(8+rw)*(order+1) + order+2)*sizeof(TSRT) + 4096);
       FlatMatrix<complex_type> mom((dip ? 4 : 1)*K, nc, lh);
       mom = 0.0;
       FlatArray<Vec<3,TSR>> x(nb, lh);

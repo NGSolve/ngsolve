@@ -98,6 +98,40 @@ def test_fp32_helmholtz(source):
     check(op @ Q, direct(TGT, SRC, Q, 20.0, normals=nrm), 1e-5)
 
 
+@pytest.mark.parametrize("kappa", [3 + 1j, 1 + 5j])
+@pytest.mark.parametrize("fp32", [False, True])
+def test_complex_kappa(kappa, fp32):
+    kw = dict(kernel="helmholtz", kappa=kappa, fp32=fp32, **FMM_ARGS)
+    tol = 1e-5 if fp32 else 1e-6
+    check(FMM(SRC, TGT, **kw) @ Q, direct(TGT, SRC, Q, kappa), tol)
+    op = FMM(SRC, TGT, source="dipoles", source_normals=NRM, **kw)
+    check(op @ Q, direct(TGT, SRC, Q, kappa, normals=NRM), tol)
+    check(FMM(SRC, TGT, target="gradient", **kw) @ Q, direct(TGT, SRC, Q, kappa, gradient=True), tol)
+
+
+@pytest.mark.parametrize("kernel, kappa", [("laplace", None), ("helmholtz", 20.0), ("helmholtz", 3 + 1j)])
+@pytest.mark.parametrize("source", ["charges", "dipoles"])
+@pytest.mark.parametrize("fp32", [False, True])
+def test_far_field_p2m(kernel, kappa, source, fp32):
+    # sources on a line next to the z-axis, all targets far: every value goes through the P2M
+    r = np.random.default_rng(20261130)
+    src = np.zeros((10, 3))
+    src[:, :2] = 1e-7 * r.standard_normal((10, 2))
+    src[:, 2] = np.linspace(-0.5, 0.5, 10)
+    nrm = r.standard_normal((10, 3))
+    nrm /= np.linalg.norm(nrm, axis=1)[:, None]
+    tgt = r.standard_normal((300, 3))
+    tgt *= 4 / np.linalg.norm(tgt, axis=1)[:, None]
+    q = r.standard_normal(10) + 1j * r.standard_normal(10)
+    nrm = nrm if source == "dipoles" else None
+    if kernel == "laplace":
+        q = q.real
+    ref = direct(tgt, src, q, kappa or 0, normals=nrm)
+    op = FMM(src, tgt, kernel=kernel, kappa=kappa, source=source, source_normals=nrm, fp32=fp32,
+             fmm_maxdirect=4, fmm_minorder=30, device="none")
+    check(op @ q, ref.real if kernel == "laplace" else ref, 1e-5 if fp32 else 1e-6)
+
+
 def test_basematrix():
     op = FMM(SRC, TGT, target="gradient", **FMM_ARGS)
     assert op.shape == (3 * M, N)
