@@ -19,8 +19,11 @@ namespace ngcomp
   {
   protected:
     Array<int> dofmap; // mapping of dofs
+    int dofmap_level = -1;
+    Array<Array<int>> coarse_dofmaps; // dofmaps of the coarser levels, for the prolongation
     Array<int> vertex_map; // mapping of vertices
     Array<int> vertex_orientation;
+    bool consistent_ordering = false;
     shared_ptr<FESpace> space;
     shared_ptr<Array<int>> used_idnrs;
     
@@ -30,6 +33,17 @@ namespace ngcomp
     virtual ~PeriodicFESpace () { ; }
     void Update() override;
     void SetOrder (NodeId ni, int order) override;
+    // orders belong to the wrapped space
+    void SetOrder (const Region & region, int order) override
+    { space->SetOrder (region, order); timestamp = 0; order_stale = 2; }
+    void SetOrder (const Region & region, IVec<2> order, shared_ptr<CoefficientFunction> direction) override
+    { space->SetOrder (region, order, direction); timestamp = 0; order_stale = 2; }
+    void SetOrder (ElementId ei, IVec<3> order) override
+    { space->SetOrder (ei, order); timestamp = 0; order_stale = 2; }
+    IVec<3> GetOrder (ElementId ei) const override { return space->GetOrder (ei); }
+    using FESpace::GetOrder;
+    const OrderSpecification & GetOrderSpecification () const override
+    { return space->GetOrderSpecification(); }
     void DoArchive (Archive & archive) override;
     auto GetCArgs () { return std::make_tuple(Shallow(space), GetFlags(), used_idnrs); }
     
@@ -86,7 +100,11 @@ namespace ngcomp
 
     auto & GetVertexMap() const { return vertex_map; }
     auto & GetVertexOrientation() const { return vertex_orientation; }
-    auto & GetDofMap() const { return dofmap; }    
+    auto & GetDofMap() const { return dofmap; }
+    FlatArray<int> GetDofMap (int level) const;
+    bool ConsistentOrdering () const { return consistent_ordering; }
+    shared_ptr<ngmg::Prolongation> GetProlongation () const override
+    { return consistent_ordering ? prol : nullptr; }
     FlatArray<VorB> GetDualShapeNodes (VorB vb) const override
     {
       return space->GetDualShapeNodes(vb);

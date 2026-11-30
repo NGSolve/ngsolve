@@ -71,6 +71,64 @@ namespace ngcomp
     return nullopt;
   }
 
+  // an empty Python list arrives as empty string, number and any lists
+  // (no any_cast: the typeinfo of Array<any> differs between libraries)
+  static bool EmptyListFlag (const Flags & flags, const string & name)
+  {
+    return flags.NumListFlagDefined(name) && flags.GetNumListFlag(name).Size() == 0;
+  }
+
+  // dirichlet_bbnd / dirichlet_bbbnd: regexpr, list of regexprs or Region
+  static void DirichletFlag (const Flags & flags, const string & name, const shared_ptr<MeshAccess> & ma,
+                             VorB vb, MixedRegion & dirichlet)
+  {
+    if (flags.AnyFlagDefined(name) && !EmptyListFlag(flags, name))
+      {
+        auto reg = std::any_cast<Region>(&flags.GetAnyFlag(name));
+        if (!reg)
+          throw Exception (name + " with wrong argument type");
+        dirichlet.Mask(vb) = OwnRegion(*reg, *ma, vb, name).Mask();
+      }
+    if (flags.StringFlagDefined(name))
+      dirichlet.Mask(vb) |= Region(ma, vb, flags.GetStringFlag(name)).Mask();
+    if (flags.StringListFlagDefined(name))
+      for (auto & pattern : flags.GetStringListFlag(name))
+        dirichlet.Mask(vb) |= Region(ma, vb, pattern).Mask();
+    if (flags.NumListFlagDefined(name) && flags.GetNumListFlag(name).Size())
+      throw Exception (name + ": give region names or a Region, not numbers");
+  }
+
+  // deprecated definedon = {VOL: mats, BND: bnds}, arrives as nested flags keyed 'VorB.VOL', ...
+  static optional<MixedRegion> DefinedOnDictFlag (const Flags & flags, const shared_ptr<MeshAccess> & ma)
+  {
+    if (!flags.FlagsFlagDefined("definedon")) return nullopt;
+    GetLogger("Flags")->warn("WARNING: definedon = {VOL: mats, BND: bnds} is deprecated, use definedon = mats | bnds");
+    const Flags & dict = flags.GetFlagsFlag("definedon");
+    MixedRegion reg(ma);
+    int found = 0;
+    for (auto vb : { VOL, BND, BBND, BBBND })
+      for (string key : { "VorB."+ToString(vb), ToString(vb) })
+        {
+          if (dict.AnyFlagDefined(key))
+            {
+              auto pval = std::any_cast<Region>(&dict.GetAnyFlag(key));
+              if (!pval)
+                throw Exception ("definedon dict: value for " + key + " must be a Region or a regexpr");
+              reg.Mask(vb) = OwnRegion(*pval, *ma, vb, "definedon").Mask();
+            }
+          else if (dict.StringFlagDefined(key))
+            reg.Mask(vb) = Region(ma, vb, dict.GetStringFlag(key)).Mask();
+          else
+            continue;
+          found++;
+        }
+    int nentries = dict.GetNStringFlags() + dict.GetNNumFlags() + dict.GetNFlagsFlags() + dict.GetNDefineFlags()
+      + dict.GetNStringListFlags() + dict.GetNNumListFlags() + dict.GetNAnyFlags();
+    if (found != nentries)
+      throw Exception ("definedon dict: keys must be VOL, BND, BBND or BBBND");
+    return reg;
+  }
+
   FESpace :: FESpace (shared_ptr<MeshAccess> ama, const Flags & flags, bool checkflags)
     : NGS_Object (ama, flags, "FESpace")
   {
@@ -97,6 +155,8 @@ namespace ngcomp
       throw Exception ("FESpace: order must be non-negative, got " + ToString(flags.GetNumFlag ("order", 1)));
     CheckOrder (flags.GetNumFlag ("order", 1));
     order = int (flags.GetNumFlag ("order", 1));
+    order_spec.base->order = order;
+    order_spec.base->creator = this;
 
     if (flags.NumFlagDefined("order_policy"))
       SetOrderPolicy(ORDER_POLICY(int(flags.GetNumFlag("order_policy",1))));
@@ -175,36 +235,19 @@ lot of new non-zero entries in the matrix!\n" << endl;
     if (flags.StringFlagDefined("dirichlet"))
       {
         Region dir(ma, BND, flags.GetStringFlag("dirichlet"));
-        dirichlet_region.Mask(BND) |= dir.Mask(); // that's what it was before, can we just assign ? 
+        dirichlet_region.Mask(BND) |= dir.Mask(); // that's what it was before, can we just assign ?
       }
+    if (flags.StringListFlagDefined("dirichlet"))
+      for (auto & pattern : flags.GetStringListFlag("dirichlet"))
+        dirichlet_region.Mask(BND) |= Region(ma, BND, pattern).Mask();
 
     dirichlet_region.Mask(BBND).SetSize (ma->GetNRegions(BBND));
     dirichlet_region.Mask(BBND).Clear();
-
-    if(flags.AnyFlagDefined("dirichlet_bbnd"))
-      {
-        dirichlet_region.Mask(BBND) = OwnRegion(std::any_cast<const Region&>(flags.GetAnyFlag("dirichlet_bbnd")), *ma, BBND, "dirichlet_bbnd").Mask();
-      }
-
-    if (flags.StringFlagDefined("dirichlet_bbnd"))
-      {
-        Region dir(ma, BBND, flags.GetStringFlag("dirichlet_bbnd"));
-        dirichlet_region.Mask(BBND) |= dir.Mask(); // that's what it was before, can we just assign ? 
-      }
+    DirichletFlag (flags, "dirichlet_bbnd", ma, BBND, dirichlet_region);
 
     dirichlet_region.Mask(BBBND).SetSize (ma->GetNRegions(BBBND));
     dirichlet_region.Mask(BBBND).Clear();
-
-    if(flags.AnyFlagDefined("dirichlet_bbbnd"))
-      {
-        dirichlet_region.Mask(BBBND) = OwnRegion(std::any_cast<const Region&>(flags.GetAnyFlag("dirichlet_bbbnd")), *ma, BBBND, "dirichlet_bbbnd").Mask();
-      }
-
-    if (flags.StringFlagDefined("dirichlet_bbbnd"))
-      {
-        Region dir(ma, BBBND, flags.GetStringFlag("dirichlet_bbbnd"));
-        dirichlet_region.Mask(BBBND) |= dir.Mask(); // that's what it was before, can we just assign ? 
-      }
+    DirichletFlag (flags, "dirichlet_bbbnd", ma, BBBND, dirichlet_region);
 
     // Region, MixedRegion or region descriptor: ORed with the per-VorB flags above
     if(auto dir = MixedRegionFlag(flags, "dirichlet", ma))
@@ -214,13 +257,15 @@ lot of new non-zero entries in the matrix!\n" << endl;
         for (auto vb : { BND, BBND, BBBND })
           dirichlet_region.Mask(vb).Or (dir->Mask(vb));
       }
-    else if(flags.AnyFlagDefined("dirichlet"))
+    else if(flags.AnyFlagDefined("dirichlet") && !EmptyListFlag(flags, "dirichlet"))
       throw Exception ("dirichlet with wrong argument type");
     
     Array<bool> defon_given[4];
     if (flags.NumListFlagDefined("definedon") || 
         flags.NumFlagDefined("definedon") ||
         flags.StringListFlagDefined("definedon") ||
+        flags.StringFlagDefined("definedon") ||
+        flags.FlagsFlagDefined("definedon") ||
         flags.AnyFlagDefined("definedon"))
       {
 	defon_given[VOL].SetSize (ma->GetNDomains());
@@ -258,30 +303,38 @@ lot of new non-zero entries in the matrix!\n" << endl;
 	      }
 	  }
 
+        if (flags.StringFlagDefined("definedon"))
+          {
+            Region reg(ma, VOL, flags.GetStringFlag("definedon"));
+            for (auto i : Range(defon_given[VOL]))
+              if (reg.Mask().Test(i))
+                defon_given[VOL][i] = true;
+          }
+
 	// default:
 	// fespace only defined on boundaries matching definedon-domains
 	defon_given[BND].SetSize (ma->GetNBoundaries());
 	defon_given[BND] = false;
 
-        if(flags.AnyFlagDefined("definedon"))
+        auto set_mixed = [&] (const MixedRegion & reg)
+          {
+            // empty BBND/BBBND parts do not restrict
+            for (auto vb : { VOL, BND, BBND, BBBND })
+              {
+                if (vb >= BBND && !reg.Mask(vb).NumSet()) continue;
+                defon_given[vb].SetSize(ma->GetNRegions(vb));
+                for (auto i : Range(defon_given[vb]))
+                  defon_given[vb][i] = reg.Mask(vb).Test(i);
+              }
+          };
+
+        if (auto reg = DefinedOnDictFlag(flags, ma))
+          set_mixed(*reg);
+
+        if(flags.AnyFlagDefined("definedon") && !EmptyListFlag(flags, "definedon"))
           {
             std::any anydefon = flags.GetAnyFlag("definedon");
-            if(anydefon.type() == typeid(std::map<VorB, Region>))
-              {
-                auto map = std::any_cast<std::map<VorB, Region>>(anydefon);
-                for(const auto& [vb, reg] : map)
-                  {
-                    OwnRegion (reg, *ma, vb, "definedon");
-                    if(vb == BBND || vb == BBBND)
-                      defon_given[vb].SetSize(ma->GetNRegions(vb));
-                    for(auto i : Range(defon_given[vb]))
-                      defon_given[vb][i] = reg.Mask().Test(i);
-                  }
-                // if vol is not in map then definedon vol = empty
-                if(map.find(VOL) == map.end())
-                  defon_given[VOL] = false;
-              }
-            else if(anydefon.type() == typeid(Region))
+            if(anydefon.type() == typeid(Region))
               {
                 auto reg = OwnRegion(std::any_cast<Region>(anydefon), *ma, "definedon");
                 defon_given[reg.VB()].SetSize(reg.Mask().Size());
@@ -291,16 +344,7 @@ lot of new non-zero entries in the matrix!\n" << endl;
                   defon_given[vb] = false;
               }
             else if(auto reg = MixedRegionFlag(flags, "definedon", ma))
-              {
-                // like the {VOL: ..., BND: ...} dict; empty BBND/BBBND parts do not restrict
-                for (auto vb : { VOL, BND, BBND, BBBND })
-                  {
-                    if (vb >= BBND && !reg->Mask(vb).NumSet()) continue;
-                    defon_given[vb].SetSize(ma->GetNRegions(vb));
-                    for (auto i : Range(defon_given[vb]))
-                      defon_given[vb][i] = reg->Mask(vb).Test(i);
-                  }
-              }
+              set_mixed(*reg);
             else
               throw Exception("definedon with wrong argument type!");
           }
@@ -343,7 +387,7 @@ lot of new non-zero entries in the matrix!\n" << endl;
       }
 
     if(flags.AnyFlagDefined("definedonbound"))
-        throw Exception("definedonbound with Region is not supported, use definedon= {VOL: mats, BND: bnds}");
+        throw Exception("definedonbound with Region is not supported, use definedon = mats | bnds");
 
     // additional boundaries
     if(flags.NumListFlagDefined("definedonbound")|| flags.NumFlagDefined("definedonbound") )
@@ -491,7 +535,7 @@ lot of new non-zero entries in the matrix!\n" << endl;
       "  Additional boundaries the FESpace is defined on, besides the boundaries\n"
       "  adjacent to the definedon domains. Given as 1-based boundary numbers or\n"
       "  wildcard patterns ('*', '?') of boundary names. Region is not supported,\n"
-      "  use definedon = {VOL: mats, BND: bnds} instead.";
+      "  use definedon = mats | bnds instead.";
     docu.Arg("dim") = "int = 1\n"
       "  Create multi dimensional FESpace (i.e. [H1]^3)";
     docu.Arg("dgjumps") = "bool = False\n"
@@ -559,6 +603,8 @@ lot of new non-zero entries in the matrix!\n" << endl;
     
     ma->UpdateBuffers();  // is free if netgen-mesh did not change
     int dim = ma->GetDimension();
+    order_stale = 0;
+    order_base_resolved = order_spec.base->timestamp;
 
     for (auto vb : { VOL, BND, BBND, BBBND })
       if (auto & mask = definedon_region.Mask(vb); mask.Size() != ma->GetNRegions(vb))
@@ -1247,6 +1293,7 @@ lot of new non-zero entries in the matrix!\n" << endl;
     flags.SetFlag(flagname, order);
     
     timestamp = 0;  // rerun first_update
+    order_stale = 2;
   }
 
 
@@ -1262,6 +1309,623 @@ lot of new non-zero entries in the matrix!\n" << endl;
   }
     
 
+
+  template <typename TO>
+  void FESpace :: ResolveOrders (int minorder,
+                                 FlatArray<bool> used_edge, FlatArray<bool> used_face,
+                                 FlatArray<TO> order_edge,
+                                 FlatArray<IVec<2,TO>> order_face,
+                                 FlatArray<IVec<3,TO>> order_cell,
+                                 int edge_offset, bool increments_everywhere, bool use_increments) const
+  {
+    int dim = ma->GetDimension();
+    static const int no_bonus[30] = { 0 };
+    const int * bonus = use_increments ? et_bonus_order : no_bonus;
+    int p = order_spec.base->mesh_orders ? minorder : order;
+
+    for (auto & ro : order_spec.base->region_orders)
+      if (ro.mask.Size() != ma->GetNRegions(ro.vb))
+        throw Exception ("FESpace: number of regions of the mesh changed, region orders are not valid anymore");
+
+    // minimum rule: an edge or face takes the lowest order of its cells
+    const TO unset = std::numeric_limits<TO>::max();
+    order_edge = unset;
+    order_face = IVec<2,TO> (unset);
+    order_cell = IVec<3,TO> (p);
+
+    ParallelFor (ma->GetNE(VOL), [&] (size_t nr)
+                 {
+                   Ngs_Element el = (*ma)[ElementId(VOL, nr)];
+                   if (!DefinedOn (el)) return;
+
+                   bool elementwise;
+                   IVec<3> pc = CellBaseOrder (el, el.GetIndex(), elementwise);
+                   // derived orders are not below the lower bound of the space
+                   int lo = (elementwise || order_spec.link_offset) ? minorder : 0;
+                   ELEMENT_TYPE eltype = el.GetType();
+
+                   for (int k = 0; k < 3; k++)
+                     order_cell[nr][k] = max2 (lo, pc[k] + bonus[eltype]);
+
+                   if (pc[0] == pc[1] && pc[1] == pc[2])
+                     {
+                       if (order_edge.Size())
+                         for (auto e : el.Edges())
+                           AtomicMin (order_edge[e], TO (max2 (lo, pc[0] + edge_offset + bonus[ET_SEGM])));
+
+                       if (order_face.Size())
+                         for (auto f : el.Faces())
+                           {
+                             TO pf = max2 (lo, pc[0] + bonus[ma->GetFaceType(f)]);
+                             AtomicMin (order_face[f][0], pf);
+                             AtomicMin (order_face[f][1], pf);
+                           }
+                       return;
+                     }
+
+                   // different orders in the local directions
+                   auto faces = ElementTopology::GetFaces (eltype);
+                   auto edges = ElementTopology::GetEdges (eltype);
+                   const POINT3D * points = ElementTopology::GetVertices (eltype);
+                   auto vnums = el.Vertices();
+
+                   if (order_edge.Size())
+                     {
+                       auto eledges = el.Edges();
+                       for (int j = 0; j < eledges.Size(); j++)
+                         for (int k = 0; k < dim; k++)
+                           if (points[edges[j][0]][k] != points[edges[j][1]][k]) // find edge-dir x,y,z
+                             {
+                               AtomicMin (order_edge[eledges[j]], TO (max2 (lo, pc[k] + edge_offset + bonus[ET_SEGM])));
+                               break;
+                             }
+                     }
+
+                   if (order_face.Size())
+                     {
+                       auto elfaces = el.Faces();
+                       for (int j = 0; j < elfaces.Size(); j++)
+                         {
+                           auto & of = order_face[elfaces[j]];
+                           if (faces[j][3] == -1)
+                             {
+                               TO pf = max2 (lo, pc[0] + bonus[ET_TRIG]);
+                               AtomicMin (of[0], pf);
+                               AtomicMin (of[1], pf);
+                             }
+                           else
+                             {
+                               // face directions by global vertex numbers
+                               int fmax = 0;
+                               for (int k = 1; k < 4; k++)
+                                 if (vnums[faces[j][k]] > vnums[faces[j][fmax]]) fmax = k;
+
+                               IVec<2> f((fmax+3)%4, (fmax+1)%4);
+                               if (vnums[faces[j][f[1]]] > vnums[faces[j][f[0]]]) swap (f[0], f[1]);
+
+                               // fmax > f[0] > f[1]
+                               // p[0] for direction fmax,f[0]
+                               // p[1] for direction fmax,f[1]
+                               for (int l = 0; l < 2; l++)
+                                 for (int k = 0; k < 3; k++)
+                                   if (points[faces[j][fmax]][k] != points[faces[j][f[l]]][k])
+                                     {
+                                       AtomicMin (of[l], TO (max2 (lo, pc[k] + bonus[ET_QUAD])));
+                                       break;
+                                     }
+                             }
+                         }
+                     }
+                 });
+
+    if ((order_spec.base->region_orders.Size() || order_spec.base->mesh_orders || HasElementOrders() || order_spec.base->hp_slope > 0)
+        && ma->GetCommunicator().Size() > 1)
+      {
+        // cells of other ranks
+        Array<int> hedge (order_edge.Size()), hface (order_face.Size());
+        for (auto i : Range(hedge)) hedge[i] = order_edge[i];
+        if (hedge.Size())
+          ma->AllReduceNodalData (NT_EDGE, hedge, NG_MPI_MIN);
+        for (auto i : Range(hedge)) order_edge[i] = TO (hedge[i]);
+        for (int k = 0; k < 2 && hface.Size(); k++)
+          {
+            for (auto i : Range(hface)) hface[i] = order_face[i][k];
+            ma->AllReduceNodalData (NT_FACE, hface, NG_MPI_MIN);
+            for (auto i : Range(hface)) order_face[i][k] = TO (hface[i]);
+          }
+      }
+
+    // edges and faces without a cell of the space
+    for (auto & oe : order_edge)
+      if (oe == unset)
+        oe = increments_everywhere ? TO (max2 (0, p + edge_offset + bonus[ET_SEGM])) : TO (p);
+    for (auto i : Range(order_face))
+      if (order_face[i][0] == unset)
+        order_face[i] = IVec<2,TO> (increments_everywhere ? max2 (0, p + bonus[ma->GetFaceType(i)]) : p);
+
+    // faces and edges of boundary regions, the last region wins
+    bool bnd_regions = false;
+    for (auto & ro : order_spec.base->region_orders)
+      if (ro.vb != VOL) bnd_regions = true;
+    if (bnd_regions)
+      {
+        auto & regs = order_spec.base->region_orders;
+        Array<int> edge_reg (order_edge.Size()), face_reg (order_face.Size());
+        edge_reg = -1;
+        face_reg = -1;
+        for (int k : Range(regs))
+          if (regs[k].vb == BND || regs[k].vb == BBND)
+            for (Ngs_Element el : ma->Elements(regs[k].vb))
+              {
+                if (el.GetType() == ET_POINT || !regs[k].mask.Test(el.GetIndex())) continue;
+                if (edge_reg.Size())
+                  for (auto e : el.Edges())
+                    edge_reg[e] = k;
+                if (face_reg.Size() && regs[k].vb == BND)
+                  face_reg[ma->GetSElFace(el.Nr())] = k;
+              }
+        if (edge_reg.Size())
+          ma->AllReduceNodalData (NT_EDGE, edge_reg, NG_MPI_MAX);
+        int lobnd = order_spec.link_offset ? minorder : 0;
+
+        for (auto i : Range(edge_reg))
+          if (edge_reg[i] >= 0)
+            order_edge[i] = TO (max2 (lobnd, regs[edge_reg[i]].order + order_spec.link_offset + edge_offset + bonus[ET_SEGM]));
+        for (auto i : Range(face_reg))
+          if (face_reg[i] >= 0)
+            order_face[i] = IVec<2,TO> (max2 (lobnd, regs[face_reg[i]].order + order_spec.link_offset + bonus[ma->GetFaceType(i)]));
+      }
+
+    if (order_spec.order_cell > -1)
+      order_cell = IVec<3,TO> (order_spec.order_cell);
+    if (order_spec.order_face > -1 && dim == 3)
+      order_face = IVec<2,TO> (order_spec.order_face);
+    if (order_spec.order_edge > -1)
+      order_edge = TO (order_spec.order_edge);
+
+    for (auto i : Range(order_edge))
+      if (!used_edge[i]) order_edge[i] = minorder;
+
+    for (auto i : Range(order_face))
+      if (!used_face[i]) order_face[i] = IVec<2,TO> (minorder);
+
+    for (ElementId ei : ma->Elements<VOL>())
+      if (!DefinedOn(ei)) order_cell[ei.Nr()] = IVec<3,TO> (minorder);
+
+    if (HasNodeOrders())
+      {
+        auto & no = order_spec.node_order;
+        if (no[0].Size() == order_edge.Size())
+          for (auto i : Range(order_edge))
+            if (no[0][i] >= 0) order_edge[i] = TO (no[0][i]);
+        if (no[1].Size() == order_face.Size())
+          for (auto i : Range(order_face))
+            if (no[1][i] >= 0) order_face[i] = IVec<2,TO> (no[1][i]);
+        if (no[2].Size() == order_cell.Size())
+          for (auto i : Range(order_cell))
+            if (no[2][i] >= 0) order_cell[i] = IVec<3,TO> (no[2][i]);
+      }
+  }
+
+  template void FESpace :: ResolveOrders<unsigned char> (int, FlatArray<bool>, FlatArray<bool>, FlatArray<unsigned char>,
+                                                       FlatArray<IVec<2,unsigned char>>, FlatArray<IVec<3,unsigned char>>,
+                                                       int, bool, bool) const;
+  template void FESpace :: ResolveOrders<short> (int, FlatArray<bool>, FlatArray<bool>, FlatArray<short>,
+                                               FlatArray<IVec<2,short>>, FlatArray<IVec<3,short>>,
+                                               int, bool, bool) const;
+  template void FESpace :: ResolveOrders<int> (int, FlatArray<bool>, FlatArray<bool>, FlatArray<int>,
+                                             FlatArray<IVec<2,int>>, FlatArray<IVec<3,int>>,
+                                             int, bool, bool) const;
+
+  void FESpace :: ResolveFacetOrders (FlatArray<bool> fine_facet, FlatArray<IVec<2>> order_facet, int order_1d)
+  {
+    int dim = ma->GetDimension();
+    UpdateOrderSpecification();
+    Array<IVec<3>> order_cell (ma->GetNE());
+    FlatArray<bool> no_used;
+    FlatArray<int> no_edges;
+    FlatArray<IVec<2>> no_faces;
+    if (dim == 3)
+      {
+        ResolveOrders<int> (0, no_used, fine_facet, no_edges, order_facet, order_cell, 0, false, false);
+        for (auto & of : order_facet)
+          of = IVec<2> (min2 (of[0], of[1]));
+      }
+    else if (dim == 2)
+      {
+        Array<int> order_edge (order_facet.Size());
+        ResolveOrders<int> (0, fine_facet, no_used, order_edge, no_faces, order_cell, 0, false, false);
+        for (auto i : Range(order_facet))
+          order_facet[i] = IVec<2> (order_edge[i]);
+      }
+    else
+      for (auto i : Range(order_facet))
+        order_facet[i] = IVec<2> (fine_facet[i] ? order_1d : 0);
+  }
+
+  bool FESpace :: InitBaseOrders (const Flags & flags, bool mesh_orders, int rel_order)
+  {
+    if (LinkOrders (flags)) return true;
+    auto & base = *order_spec.base;
+    base.order = order;
+    base.mesh_orders = mesh_orders;
+    base.rel_order = mesh_orders ? rel_order : 0;
+    base.hp_slope = flags.GetNumFlag ("hpslope", 0);
+    base.hp_minorder = 0;
+    if (base.hp_slope < 0)
+      throw Exception (type + ": hpslope must not be negative");
+    if (base.hp_slope > 0 && mesh_orders)
+      throw Exception (type + ": hpslope not together with variableorder / relorder");
+    return false;
+  }
+
+  void FESpace :: SetLinkFlags (Flags & flags, int offset) const
+  {
+    auto & base = *order_spec.base;
+    base.has_links = true;
+    if (base.creator_name.empty())
+      base.creator_name = GetClassName();
+    flags.SetFlag ("orderlink", std::any (order_spec.base));
+    flags.SetFlag ("relorder", double (order_spec.link_offset + offset));
+  }
+
+  void FESpace :: SetNodeOrder (int type, size_t nr, int order)
+  {
+    auto & spec = order_spec;
+    if (spec.node_order_level != ma->GetNLevels())
+      {
+        for (auto & a : spec.node_order) a.SetSize(0);
+        spec.node_order_level = ma->GetNLevels();
+      }
+    size_t n = (type == 0) ? ma->GetNEdges() : (type == 1) ? ma->GetNFaces() : ma->GetNE();
+    auto & a = spec.node_order[type];
+    if (a.Size() != n)
+      {
+        a.SetSize (n);
+        a = -1;
+      }
+    if (nr < n) a[nr] = order;
+  }
+
+  void FESpace :: SetRegionOrder (const Region & region, int order, int order_dir,
+                                  shared_ptr<CoefficientFunction> direction)
+  {
+    CheckOrderCreator();
+    if (region.Mesh() != ma)
+      throw Exception ("SetOrder: region belongs to a different mesh");
+    if (region.VB() == BBBND)
+      throw Exception ("SetOrder: no order for regions of points");
+    if (region.VB() == VOL && order_spec.base->mesh_orders)
+      throw Exception ("SetOrder: no order for volume regions together with variableorder / relorder");
+    if (order_dir >= 0)
+      {
+        if (region.VB() != VOL)
+          throw Exception ("SetOrder: different orders in different directions only for volume regions");
+        if (direction && direction->Dimension() != ma->GetDimension())
+          throw Exception ("SetOrder: the direction needs one component per space dimension");
+        for (Ngs_Element el : ma->Elements<VOL>())
+          if (region.Mask().Test(el.GetIndex()))
+            switch (el.GetType())
+              {
+              case ET_PRISM:
+                break;
+              case ET_QUAD: case ET_HEX:
+                if (!direction)
+                  throw Exception ("SetOrder: quadrilaterals and hexahedra need a direction for the second order");
+                break;
+              default:
+                throw Exception ("SetOrder: different orders in different directions only for quadrilaterals, hexahedra and prisms");
+              }
+      }
+
+    auto & regs = order_spec.base->region_orders;
+    // a repeated call for the same region replaces its entry
+    for (size_t i = 0; i < regs.Size(); i++)
+      if (regs[i].vb == region.VB() && regs[i].mask == region.Mask())
+        {
+          regs.RemoveElement (i);
+          break;
+        }
+    regs.Append (RegionOrder { region.VB(), BitArray(region.Mask()), order, order_dir, direction });
+
+    order_spec.base->timestamp = GetNextTimeStamp();
+    timestamp = 0;
+    order_stale = 2;
+  }
+
+  IVec<3> FESpace :: CellBaseOrder (ElementId ei, int index, bool & elementwise) const
+  {
+    IVec<3> o = UnlinkedCellBaseOrder (ei, index, elementwise);
+    for (int k = 0; k < 3; k++)
+      o[k] += order_spec.link_offset;
+    return o;
+  }
+
+  IVec<3> FESpace :: UnlinkedCellBaseOrder (ElementId ei, int index, bool & elementwise) const
+  {
+    elementwise = true;
+    auto & eo = order_spec.base->element_order;
+    if (ei.Nr() < eo.Size() && eo[ei.Nr()][0] >= 0)
+      return IVec<3> (int(eo[ei.Nr()][0]), int(eo[ei.Nr()][1]), int(eo[ei.Nr()][2]));
+
+    if (order_spec.base->mesh_orders)
+      {
+        // SZ: fuer EE damit ich mit rel_order auch p-ref machen kann :)
+        // no element orders in 1D meshes
+        IVec<3> o = (ma->GetDimension() >= 2) ? ma->GetElOrders(ei.Nr()) : IVec<3>(1);
+        for (int k = 0; k < 3; k++)
+          o[k] += order_spec.base->rel_order;
+        return o;
+      }
+
+    elementwise = false;
+    auto & rco = order_spec.base->region_cell_order;
+    if (ei.Nr() < rco.Size() && rco[ei.Nr()][0] >= 0)
+      return IVec<3> (int(rco[ei.Nr()][0]), int(rco[ei.Nr()][1]), int(rco[ei.Nr()][2]));
+
+    int p = order_spec.base->order;
+    for (auto & ro : order_spec.base->region_orders)
+      if (ro.vb == VOL && ro.mask.Test(index))
+        p = ro.order;
+
+    if (order_spec.base->hp_slope > 0 && ma->GetDimension() >= 2)
+      {
+        // the mesh stores maxorder - level in each local direction
+        elementwise = true;
+        IVec<3> mo = ma->GetElOrders(ei.Nr());
+        if (ma->GetDimension() == 2) mo[2] = mo[1];
+        IVec<3> o;
+        for (int k = 0; k < 3; k++)
+          {
+            int level = max2 (0, order_spec.base->hp_maxmeshorder - mo[k]);
+            o[k] = max2 (order_spec.base->hp_minorder, p - int (floor (order_spec.base->hp_slope*level + 1e-9)));
+          }
+        return o;
+      }
+
+    return IVec<3> (p);
+  }
+
+  template <int D>
+  static int AlignedLocalDirection (const MeshAccess & ma, ElementId ei,
+                                    const CoefficientFunction & direction, LocalHeap & lh)
+  {
+    IntegrationPoint ip (0.5, 0.5, (D == 3) ? 0.5 : 0);
+    ElementTransformation & trafo = ma.GetTrafo (ei, lh);
+    MappedIntegrationPoint<D,D> mip (ip, trafo);
+    Vec<D> dir;
+    direction.Evaluate (mip, FlatVector<> (D, &dir(0)));
+    Mat<D,D> jac = mip.GetJacobian();
+    int best = 0;
+    double bestval = -1;
+    for (int k = 0; k < D; k++)
+      {
+        double sum = 0, len = 0;
+        for (int i = 0; i < D; i++)
+          {
+            sum += dir(i) * jac(i,k);
+            len += sqr (jac(i,k));
+          }
+        double val = fabs(sum) / sqrt(len);
+        if (val > bestval) { bestval = val; best = k; }
+      }
+    return best;
+  }
+
+  void FESpace :: UpdateOrderSpecification ()
+  {
+    auto & spec = order_spec;
+    // linked spaces: done by the space which updates first
+    if (spec.base->prepared_mesh == ma->GetTimeStamp() && spec.base->prepared_spec == spec.base->timestamp)
+      return;
+    spec.base->prepared_mesh = ma->GetTimeStamp();
+    spec.base->prepared_spec = spec.base->timestamp;
+
+    InheritElementOrders();
+    size_t ne = ma->GetNE();
+
+    if (spec.base->hp_slope > 0 && ma->GetDimension() >= 2)
+      {
+        int maxorder = 1;
+        for (size_t i = 0; i < ne; i++)
+          {
+            IVec<3> mo = ma->GetElOrders(i);
+            for (int k = 0; k < ma->GetDimension(); k++)
+              maxorder = max2 (maxorder, mo[k]);
+          }
+        spec.base->hp_maxmeshorder = ma->GetCommunicator().AllReduce (maxorder, NG_MPI_MAX);
+      }
+
+    bool directions = false;
+    for (auto & ro : spec.base->region_orders)
+      if (ro.order_dir >= 0) directions = true;
+    spec.base->region_cell_order.SetSize (directions ? ne : 0);
+    if (!directions) return;
+
+    LocalHeap lh (100000, "orderspec");
+    for (Ngs_Element el : ma->Elements<VOL>())
+      {
+        HeapReset hr(lh);
+        auto & rco = spec.base->region_cell_order[el.Nr()];
+        rco = IVec<3,short> (-1);
+
+        const RegionOrder * last = nullptr;
+        for (auto & ro : spec.base->region_orders)
+          if (ro.vb == VOL && ro.mask.Test(el.GetIndex()))
+            last = &ro;
+        if (!last || last->order_dir < 0) continue;
+
+        short pt = last->order, pn = last->order_dir;
+        switch (el.GetType())
+          {
+          case ET_PRISM:
+            rco = IVec<3,short> (pt, pt, pn);
+            break;
+          case ET_QUAD:
+            {
+              int k = AlignedLocalDirection<2> (*ma, el, *last->direction, lh);
+              rco = (k == 0) ? IVec<3,short> (pn, pt, pt) : IVec<3,short> (pt, pn, pn);
+              break;
+            }
+          case ET_HEX:
+            {
+              int k = AlignedLocalDirection<3> (*ma, el, *last->direction, lh);
+              rco = IVec<3,short> (pt);
+              rco[k] = pn;
+              break;
+            }
+          default:
+            throw Exception ("order with direction only for quadrilaterals, hexahedra and prisms");
+          }
+      }
+  }
+
+  void FESpace :: InheritElementOrders ()
+  {
+    auto & eo = order_spec.base->element_order;
+    size_t n0 = eo.Size(), n1 = ma->GetNE();
+    if (n0 == 0 || n0 == n1) return;
+
+    // a child with a new number has its parent, a refined element keeps its number
+    Array<IVec<3,short>> neo(n1);
+    bool ok = n1 > n0;
+    for (size_t i = 0; ok && i < n1; i++)
+      {
+        size_t a = i;
+        while (a >= n0)
+          {
+            a = ma->GetParentElement (ElementId(VOL, a)).Nr();
+            if (a >= n1) { ok = false; break; }
+          }
+        if (ok) neo[i] = eo[a];
+      }
+
+    if (ok)
+      eo = std::move(neo);
+    else
+      {
+        eo.SetSize(0);
+        cerr << "WARNING: " << GetClassName() << ": element orders are dropped, "
+             << "this refinement provides no parent elements" << endl;
+      }
+  }
+
+  void FESpace :: SetCellOrder (ElementId ei, IVec<3> o)
+  {
+    CheckOrderCreator();
+    if (ei.VB() != VOL)
+      throw Exception ("SetOrder: element orders are for volume elements, use a boundary region or NodeId");
+    size_t ne = ma->GetNE();
+    if (ei.Nr() >= ne)
+      throw Exception ("SetOrder: element number out of range");
+
+    bool isotropic = (o[0] == o[1] && o[1] == o[2]);
+    switch (ma->GetElType(ei))
+      {
+      case ET_SEGM:
+        o = IVec<3> (o[0]); break;
+      case ET_QUAD:
+        o[2] = o[1]; break;
+      case ET_PRISM:
+        if (o[0] != o[1])
+          throw Exception ("SetOrder: a prism has one order in its triangle and one along its axis");
+        break;
+      case ET_HEX:
+        break;
+      default:
+        if (!isotropic)
+          throw Exception ("SetOrder: different orders in different directions only for quadrilaterals, hexahedra and prisms");
+      }
+
+    auto & eo = order_spec.base->element_order;
+    if (eo.Size() != ne) InheritElementOrders();
+    if (eo.Size() != ne)
+      {
+        eo.SetSize (ne);
+        eo = IVec<3,short> (-1);
+      }
+    eo[ei.Nr()] = IVec<3,short> (short(o[0]), short(o[1]), short(o[2]));
+
+    order_spec.base->timestamp = GetNextTimeStamp();
+    timestamp = 0;
+    order_stale = 2;
+  }
+
+  void FESpace :: SetOrder (ElementId ei, IVec<3> order)
+  {
+    throw Exception (string("FESpace::SetOrder for elements not available for space ") + GetClassName());
+  }
+
+  IVec<3> FESpace :: GetOrder (ElementId ei) const
+  {
+    throw Exception (string("FESpace::GetOrder for elements not available for space ") + GetClassName());
+  }
+
+  void FESpace :: SetOrderSpecification (const OrderSpecification & spec, bool creator)
+  {
+    order_spec.base = spec.base;
+    if (creator)
+      order_spec.base->creator = this;
+    for (int i = 0; i < 3; i++)
+      order_spec.node_order[i] = spec.node_order[i];
+    order_spec.node_order_level = spec.node_order_level;
+
+    timestamp = 0;
+    order_stale = 2;
+  }
+
+  bool FESpace :: LinkOrders (const Flags & flags)
+  {
+    if (!flags.AnyFlagDefined ("orderlink")) return false;
+    const std::any & link = flags.GetAnyFlag ("orderlink");
+    if (auto pfes = std::any_cast<shared_ptr<FESpace>> (&link))
+      {
+        auto & fes = **pfes;
+        if (fes.GetMeshAccess() != ma)
+          throw Exception ("orderlink: the space is on a different mesh");
+        auto & base = *fes.GetOrderSpecification().base;
+        if (base.creator_name.empty())
+          base.creator_name = fes.GetClassName();
+        base.has_links = true;
+        order_spec.base = fes.GetOrderSpecification().base;
+      }
+    else
+      order_spec.base = std::any_cast<shared_ptr<BaseOrders>> (link);
+    order_spec.link_offset = int (flags.GetNumFlag ("relorder", 0));
+    order = max2 (0, order_spec.base->order + order_spec.link_offset);
+    order_linked = true;
+    return true;
+  }
+
+  void FESpace :: CheckOrderCreator () const
+  {
+    auto & base = *order_spec.base;
+    if (base.creator != this)
+      throw Exception ("SetOrder: this space is linked, the orders belong to "
+                       + (base.creator_name.empty() ? string("another space") : base.creator_name));
+  }
+
+  void FESpace :: SetOrder (const Region & region, int order)
+  {
+    throw Exception (string("FESpace::SetOrder for regions not available for space ") + GetClassName());
+  }
+
+  void FESpace :: SetOrder (const Region & region, IVec<2> order, shared_ptr<CoefficientFunction> direction)
+  {
+    throw Exception (string("FESpace::SetOrder for regions not available for space ") + GetClassName());
+  }
+
+  ORDER_POLICY FESpace :: DerivedOrderPolicy () const
+  {
+    if (order_spec.base->mesh_orders || HasNodeOrders() || HasElementOrders() || order_spec.base->region_orders.Size()
+        || order_spec.base->hp_slope > 0)
+      return VARIABLE_ORDER;
+    for (int bonus : et_bonus_order)
+      if (bonus) return NODE_TYPE_ORDER;
+    if (order_spec.order_edge > -1 || order_spec.order_face > -1 || order_spec.order_cell > -1)
+      return NODE_TYPE_ORDER;
+    return CONSTANT_ORDER;
+  }
 
   /*
   const FiniteElement & FESpace :: GetFE (int elnr, LocalHeap & lh) const
@@ -1865,6 +2529,8 @@ lot of new non-zero entries in the matrix!\n" << endl;
   {
     if (level_updated >= 0 && level_updated < ma->GetNLevels())
       throw Exception (GetClassName() + " is not up to date with its mesh (refined without Update)");
+    if (level_updated >= 0 && (order_stale || order_spec.base->timestamp > order_base_resolved))
+      throw Exception (GetClassName() + " is not up to date, its order was changed without Update");
   }
   
   void FESpace :: CheckDofConsistency (VorB vb, bool all_elements) const
@@ -3309,6 +3975,7 @@ lot of new non-zero entries in the matrix!\n" << endl;
                                 bool parseflags)
     : FESpace (ama, flags)
   {
+    needs_transform_vec = false;
     name="NodalFESpace";
     type = "nodal";
     if (order != 1 && order != 2)
@@ -3613,6 +4280,7 @@ lot of new non-zero entries in the matrix!\n" << endl;
   NonconformingFESpace (shared_ptr<MeshAccess> ama, const Flags & flags, bool parseflags)
     : FESpace (ama, flags)
   {
+    needs_transform_vec = false;
     name="NonconformingFESpace(nonconforming)";
     // defined flags
     DefineDefineFlag("nonconforming");
@@ -3761,6 +4429,7 @@ lot of new non-zero entries in the matrix!\n" << endl;
   NonconformingSurfaceFESpace (shared_ptr<MeshAccess> ama, const Flags & flags, bool parseflags)
     : FESpace (ama, flags)
   {
+    needs_transform_vec = false;
     name="NonconformingSurfaceFESpace(nonconforming)";
     // defined flags
     DefineDefineFlag("nonconforming");
@@ -3845,6 +4514,7 @@ lot of new non-zero entries in the matrix!\n" << endl;
                                     bool parseflags)
     : FESpace (ama, flags)
   {
+    needs_transform_vec = false;
     name="ElementFESpace(l2)";
     if (parseflags) CheckFlags(flags);
     
@@ -3957,6 +4627,7 @@ lot of new non-zero entries in the matrix!\n" << endl;
       SurfaceElementFESpace (shared_ptr<MeshAccess> ama, const Flags& flags, bool parseflags)
   : FESpace (ama, flags)
   {
+    needs_transform_vec = false;
     name="SurfaceElementFESpace(surfl2)";
     if(parseflags) CheckFlags(flags);
     
@@ -4754,20 +5425,234 @@ lot of new non-zero entries in the matrix!\n" << endl;
 
 
 
+  // scalar prolongation applied to the interleaved vector viewed as block vector
+  class InterleavedProlongation : public CompoundProlongation
+  {
+    size_t Dim() const { return prols.Size(); }
+
+    template <typename FUNC>
+    void ApplyBlocked (BaseVector & v, FUNC func) const
+    {
+      if (!prols.Size() || !prols[0])
+        return;
+      if (!prols[0]->SupportsBlockEntries())
+        throw Exception("interleaved vector space: prolongation "+Demangle(typeid(*prols[0]).name())
+                        +" does not support block entries");
+      S_BaseVectorPtr<double> bv(v.Size()/Dim(), Dim()*v.EntrySize(), v.Memory());
+      func(bv);
+    }
+    
+  public:
+    using CompoundProlongation::CompoundProlongation;
+
+    shared_ptr<SparseMatrix<double>> CreateProlongationMatrix (int finelevel) const override
+    {
+      if (!prols.Size() || !prols[0]) return nullptr;
+      auto P = prols[0]->CreateProlongationMatrix(finelevel);
+      if (!P) return nullptr;
+
+      size_t dim = Dim();
+      Array<int> cnt(dim*P->Height());
+      for (size_t i = 0; i < P->Height(); i++)
+        for (size_t j = 0; j < dim; j++)
+          cnt[dim*i+j] = P->GetRowIndices(i).Size();
+      MatrixGraph graph(cnt, dim*P->Width());
+      for (size_t i = 0; i < P->Height(); i++)
+        for (auto c : P->GetRowIndices(i))
+          for (size_t j = 0; j < dim; j++)
+            graph.CreatePosition(dim*i+j, dim*c+j);
+      auto prol = make_shared<SparseMatrix<double>>(std::move(graph));
+      for (size_t i = 0; i < P->Height(); i++)
+        {
+          auto cols = P->GetRowIndices(i);
+          auto vals = P->GetRowValues(i);
+          for (size_t k = 0; k < cols.Size(); k++)
+            for (size_t j = 0; j < dim; j++)
+              (*prol)(dim*i+j, dim*cols[k]+j) = vals[k];
+        }
+      return prol;
+    }
+
+    void ProlongateInline (int finelevel, BaseVector & v) const override
+    {
+      ApplyBlocked (v, [&](BaseVector & bv) { prols[0]->ProlongateInline(finelevel, bv); });
+    }
+
+    void RestrictInline (int finelevel, BaseVector & v) const override
+    {
+      ApplyBlocked (v, [&](BaseVector & bv) { prols[0]->RestrictInline(finelevel, bv); });
+    }
+
+    shared_ptr<BitArray> GetInnerDofs (int finelevel) const override
+    {
+      if (!prols.Size() || !prols[0]) return nullptr;
+      auto inner = prols[0]->GetInnerDofs(finelevel);
+      if (!inner) return nullptr;
+      size_t dim = Dim();
+      auto res = make_shared<BitArray>(dim*inner->Size());
+      res->Clear();
+      for (size_t k = 0; k < inner->Size(); k++)
+        if (inner->Test(k))
+          for (size_t j = 0; j < dim; j++)
+            res->SetBit(dim*k+j);
+      return res;
+    }
+    
+    bool SupportsBlockEntries() const override
+    { return prols.Size() && prols[0] && prols[0]->SupportsBlockEntries(); }
+  };
+
+  // component-0 dofs d_i -> blocked local order, global dim*d_i+j
+  static void InterleaveDofs (Array<DofId> & dnums, size_t dim)
+  {
+    size_t n = dnums.Size();
+    dnums.SetSize(dim*n);
+    for (size_t j = dim; j-- > 0; )
+      for (size_t i = 0; i < n; i++)
+        {
+          DofId d = dnums[i];
+          dnums[j*n+i] = IsRegularDof(d) ? DofId(dim*d+j) : d;
+        }
+  }
+
+  void CompoundFESpaceAllSame :: UpdateCouplingDofArray()
+  {
+    if (!interleaved)
+      {
+        CompoundFESpace::UpdateCouplingDofArray();
+        return;
+      }
+    size_t dim = spaces.Size();
+    ctofdof.SetSize(GetNDof());
+    for (size_t j = 0; j < dim; j++)
+      for (size_t k = 0; k < spaces[j]->GetNDof(); k++)
+        ctofdof[dim*k+j] = spaces[j]->GetDofCouplingType(k);
+  }
+
+  void CompoundFESpaceAllSame :: UpdateFreeDofs()
+  {
+    if (!interleaved)
+      {
+        CompoundFESpace::UpdateFreeDofs();
+        return;
+      }
+
+    free_dofs = make_shared<BitArray> (GetNDof());
+    free_dofs->Set();
+
+    size_t dim = spaces.Size();
+    for (size_t i = 0; i < dim; i++)
+      if (auto free_dofs_sub = spaces[i]->GetFreeDofs())
+        for (size_t j = 0; j < free_dofs_sub->Size(); j++)
+          if (!free_dofs_sub->Test(j))
+            free_dofs->Clear (dim*j+i);
+
+    for (size_t i = 0; i < ctofdof.Size(); i++)
+      if (ctofdof[i] == UNUSED_DOF)
+        free_dofs->Clear(i);
+
+    dirichlet_dofs = *free_dofs;
+    dirichlet_dofs.Invert();
+
+    external_free_dofs = make_shared<BitArray>(GetNDof());
+    *external_free_dofs = *free_dofs;
+    for (size_t i = 0; i < ctofdof.Size(); i++)
+      if (ctofdof[i] & CONDENSABLE_DOF)
+        external_free_dofs->Clear(i);
+  }
+
+  void CompoundFESpaceAllSame :: GetDofNrs (ElementId ei, Array<DofId> & dnums) const
+  {
+    if (!interleaved)
+      return CompoundFESpace::GetDofNrs(ei, dnums);
+    spaces[0]->GetDofNrs(ei, dnums);
+    InterleaveDofs (dnums, spaces.Size());
+  }
+  
+  void CompoundFESpaceAllSame :: GetDofNrs (NodeId ni, Array<DofId> & dnums) const
+  {
+    if (!interleaved)
+      return CompoundFESpace::GetDofNrs(ni, dnums);
+    spaces[0]->GetDofNrs(ni, dnums);
+    InterleaveDofs (dnums, spaces.Size());
+  }
+
+  void CompoundFESpaceAllSame :: GetVertexDofNrs (int vnr, Array<DofId> & dnums) const
+  {
+    if (!interleaved)
+      return CompoundFESpace::GetVertexDofNrs(vnr, dnums);
+    spaces[0]->GetVertexDofNrs(vnr, dnums);
+    InterleaveDofs (dnums, spaces.Size());
+  }
+
+  void CompoundFESpaceAllSame :: GetEdgeDofNrs (int ednr, Array<DofId> & dnums) const
+  {
+    if (!interleaved)
+      return CompoundFESpace::GetEdgeDofNrs(ednr, dnums);
+    spaces[0]->GetEdgeDofNrs(ednr, dnums);
+    InterleaveDofs (dnums, spaces.Size());
+  }
+
+  void CompoundFESpaceAllSame :: GetFaceDofNrs (int fanr, Array<DofId> & dnums) const
+  {
+    if (!interleaved)
+      return CompoundFESpace::GetFaceDofNrs(fanr, dnums);
+    spaces[0]->GetFaceDofNrs(fanr, dnums);
+    InterleaveDofs (dnums, spaces.Size());
+  }
+
+  void CompoundFESpaceAllSame :: GetInnerDofNrs (int elnr, Array<DofId> & dnums) const
+  {
+    if (!interleaved)
+      return CompoundFESpace::GetInnerDofNrs(elnr, dnums);
+    spaces[0]->GetInnerDofNrs(elnr, dnums);
+    InterleaveDofs (dnums, spaces.Size());
+  }
+
+  void CompoundFESpaceAllSame :: SelectDofs (const string & name, BitArray & dofs) const
+  {
+    if (!interleaved)
+      return CompoundFESpace::SelectDofs(name, dofs);
+    dofs.Clear();
+    size_t dim = spaces.Size();
+    for (size_t i = 0; i < dim; i++)
+      {
+        BitArray dofsi(spaces[i]->GetNDof());
+        spaces[i]->SelectDofs(name, dofsi);
+        for (size_t j = 0; j < dofsi.Size(); j++)
+          if (dofsi.Test(j))
+            dofs.SetBit(dim*j+i);
+      }
+  }
+
+  DofRange CompoundFESpaceAllSame :: GetRange (int spacenr) const
+  {
+    if (interleaved)
+      throw Exception(GetClassName()+": components of an interleaved space are not contiguous, no range available");
+    return CompoundFESpace::GetRange(spacenr);
+  }
+
+  CompoundFESpaceAllSame ::
+  CompoundFESpaceAllSame (shared_ptr<MeshAccess> ama, const Flags & flags)
+    : CompoundFESpace (ama, flags)
+  {
+    interleaved = flags.GetDefineFlag("interleaved");
+    if (interleaved)
+      {
+        prol = make_shared<InterleavedProlongation> (this);
+        low_order_space.reset();
+      }
+  }
+
   CompoundFESpaceAllSame ::
   CompoundFESpaceAllSame (shared_ptr<FESpace> space, int dim, const Flags & flags,
                           bool checkflags)
-    : CompoundFESpace (space->GetMeshAccess(), flags)
+    : CompoundFESpaceAllSame (space->GetMeshAccess(), flags)
   {
     order = space->GetOrder();
     for (int i = 0; i < dim; i++)
       AddSpace (space);
 
-    // interleaved: not yet implemented, will copy from VectorH1
-    interleaved = flags.GetDefineFlag("interleaved");
-    if (interleaved)
-      throw Exception("CompoundFESpaceAllSame: Interleaved not yet supported");
-    
     for (auto vb : { VOL, BND, BBND, BBBND })
       {
         if (auto eval = spaces[0] -> GetEvaluator(vb))

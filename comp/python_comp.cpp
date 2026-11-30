@@ -168,13 +168,12 @@ static GlobalDummyVariables globvar;
 
 // create a companion space, kwargs are checked against the class of the created space
 template <typename F>
-static shared_ptr<FESpace> CreateWithClassFlags (py::object fes_class, shared_ptr<MeshAccess> ma,
+static shared_ptr<FESpace> CreateWithClassFlags (shared_ptr<MeshAccess> ma,
                                                  py::kwargs kwargs, F create)
 {
   auto keys = [kwargs] () { py::dict d; for (auto item : kwargs) d[item.first] = py::none(); return d; };
   auto proxy = py::module::import("types").attr("SimpleNamespace")
-    (py::arg("__flags_doc__") = py::cpp_function(keys),
-     py::arg("__special_treated_flags__") = fes_class.attr("__special_treated_flags__"));
+    (py::arg("__flags_doc__") = py::cpp_function(keys));
   py::list info;
   info.append(ma);
   shared_ptr<FESpace> fes = create(CreateFlagsFromKwArgs(kwargs, proxy, info));
@@ -493,6 +492,47 @@ ANY_DOF: Any used dof (LOCAL_DOF or INTERFACE_DOF or WIREBASKET_DOF)
   //////////////////////////////////////////////////////////////////////////////////////////
 
   
+  // orders shared by linked spaces, only for pickling
+  py::class_<FESpace::BaseOrders, shared_ptr<FESpace::BaseOrders>> (m, "_BaseOrders")
+    .def(py::pickle
+         ([] (const FESpace::BaseOrders & b)
+          {
+            py::list regions;
+            for (auto & ro : b.region_orders)
+              regions.append (py::make_tuple (int(ro.vb), make_shared<BitArray>(ro.mask),
+                                              ro.order, ro.order_dir, ro.direction));
+            return py::make_tuple (b.order, b.mesh_orders, b.rel_order, b.hp_slope, b.hp_minorder,
+                                   b.creator_name, b.has_links, regions,
+                                   py::bytes ((const char*)b.element_order.Data(),
+                                              b.element_order.Size()*sizeof(IVec<3,short>)));
+          },
+          [] (py::tuple t)
+          {
+            auto b = make_shared<FESpace::BaseOrders>();
+            b->order = t[0].cast<int>();
+            b->mesh_orders = t[1].cast<bool>();
+            b->rel_order = t[2].cast<int>();
+            b->hp_slope = t[3].cast<double>();
+            b->hp_minorder = t[4].cast<int>();
+            b->creator_name = t[5].cast<string>();
+            b->has_links = t[6].cast<bool>();
+            for (auto item : t[7].cast<py::list>())
+              {
+                auto r = item.cast<py::tuple>();
+                b->region_orders.Append
+                  (FESpace::RegionOrder
+                   { VorB(r[0].cast<int>()), BitArray(*r[1].cast<shared_ptr<BitArray>>()),
+                     r[2].cast<int>(), r[3].cast<int>(),
+                     r[4].is_none() ? nullptr : r[4].cast<shared_ptr<CoefficientFunction>>() });
+              }
+            std::string s = t[8].cast<std::string>();
+            b->element_order.SetSize (s.size()/sizeof(IVec<3,short>));
+            memcpy ((void*)b->element_order.Data(), s.data(), s.size());
+            return b;
+          }))
+    ;
+  RegisterPyArchiveCaster<FESpace::BaseOrders>();
+
   py::enum_<ORDER_POLICY>(m, "ORDER_POLICY", "Enumeration of all supported order policies")
     .value("CONSTANT", CONSTANT_ORDER)
     .value("NODETYPE", NODE_TYPE_ORDER)
@@ -673,6 +713,36 @@ when building the system matrices.
                      if (!self->Deriv() || !self->DerivEvaluator()) return "";
                      return self->DerivEvaluator()->Name();
                    }, "name of the canonical derivative")
+    .def_property_readonly("forms",
+                  [](const spProxy self) -> py::object
+                   {
+                     auto forms = self->Evaluator()->Forms();
+                     if (!forms) return py::none();
+                     int nindex = 0;
+                     for (auto f : forms->factors)
+                       if (HasIndex(f)) nindex++;
+                     auto dims = self->Dimensions();
+                     bool scalar = dims.Size() == 0 || (dims.Size() == 1 && dims[0] == 1);
+                     if (nindex != dims.Size() && !(nindex == 0 && scalar)) return py::none();
+                     py::tuple res(forms->factors.Size());
+                     for (size_t i = 0; i < forms->factors.Size(); i++)
+                       res[i] = py::cast(forms->factors[i]);
+                     return res;
+                   }, "form types of the factors (FORM), None if not declared")
+    .def_property_readonly("forms_exact",
+                  [](const spProxy self) -> py::object
+                   {
+                     auto forms = self->Evaluator()->Forms();
+                     if (!forms) return py::none();
+                     return py::cast(forms->exact);
+                   }, "whether the transformation of 'forms' also holds on curved elements")
+    .def_property_readonly("forms_detpower",
+                  [](const spProxy self) -> py::object
+                   {
+                     auto forms = self->Evaluator()->Forms();
+                     if (!forms) return py::none();
+                     return py::cast(forms->detpower);
+                   }, "the value is additionally multiplied by det(F)^forms_detpower")
     .def("Operator",
          [] (const spProxy self, string name)
           {
@@ -998,139 +1068,6 @@ kwargs : kwargs
              flags_doc[get<0> (flagdoc).c_str()] = get<1> (flagdoc);
            return flags_doc;
          })
-    .def_static("__special_treated_flags__", [] ()
-                {
-                  // CAUTION: Do not use references as arguments for cpp function lambdas
-                  // pybind11 somehow removes the references and creates copies!
-                  // pass arguments either by value or by pointer!
-                  py::dict special
-                    (
-                     py::arg("dirichlet") = py::cpp_function
-                     ([] (py::object dirichlet, Flags* flags, py::list info)
-                      {
-                        auto ma = py::cast<shared_ptr<MeshAccess>>(info[0]);
-                        if(py::isinstance<py::list>(dirichlet))
-                          {
-                            flags->SetFlag("dirichlet",
-                                           makeCArray<double>(py::list(dirichlet)));
-                            return;
-                          }
-                        else if(py::isinstance<Region>(dirichlet))
-                          {
-                            Array<double> dir_indices;
-                            auto dir_region = py::cast<Region>(dirichlet);
-                            flags->SetFlag("dirichlet", dir_region);
-                          }
-                        else if(py::isinstance<MixedRegion>(dirichlet))
-                          flags->SetFlag("dirichlet", py::cast<MixedRegion>(dirichlet));
-                        else if(py::isinstance<RegionDescriptor>(dirichlet) || py::isinstance<MixedRegionDescriptor>(dirichlet))
-                          // passed on as it is, the space resolves it on its mesh
-                          flags->SetFlag("dirichlet", py::cast<MixedRegionDescriptor>(dirichlet));
-                        else if (py::isinstance<py::str>(dirichlet))
-                          {
-                            std::regex pattern(dirichlet.cast<string>());
-                            Array<double> dirlist;
-                            for (int i = 0; i < ma->GetNBoundaries(); i++)
-                              if (std::regex_match (string(ma->GetMaterial(BND, i)), pattern))
-                                {
-                                  dirlist.Append (i+1);
-                                }
-                            flags->SetFlag("dirichlet", dirlist);
-                          }
-                        else
-                          throw py::type_error("dirichlet parameter has wrong type!");
-                      }),
-                     py::arg("dirichlet_bbnd") = py::cpp_function
-                     ([](py::object dirichlet_bbnd, Flags* flags, py::list info)
-                     {
-                       if(py::isinstance<py::str>(dirichlet_bbnd))
-                         flags->SetFlag("dirichlet_bbnd", py::cast<std::string>(dirichlet_bbnd));
-                       else if(py::isinstance<Region>(dirichlet_bbnd))
-                         flags->SetFlag("dirichlet_bbnd", py::cast<Region>(dirichlet_bbnd));
-                       else
-                         throw py::type_error("dirichlet_bbnd has wrong type!");
-                     }),
-                     py::arg("dirichlet_bbbnd") = py::cpp_function
-                     ([](py::object dirichlet_bbbnd, Flags* flags, py::list info)
-                     {
-                       if(py::isinstance<py::str>(dirichlet_bbbnd))
-                         flags->SetFlag("dirichlet_bbbnd", py::cast<std::string>(dirichlet_bbbnd));
-                       else if(py::isinstance<Region>(dirichlet_bbbnd))
-                         flags->SetFlag("dirichlet_bbbnd", py::cast<Region>(dirichlet_bbbnd));
-                       else
-                         throw py::type_error("dirichlet_bbbnd has wrong type!");
-                     }),
-                     py::arg("definedon") = py::cpp_function
-                     ([] (py::object definedon, Flags* flags, py::list info)
-                      {
-                        auto ma = py::cast<shared_ptr<MeshAccess>>(info[0]);
-                        if (py::isinstance<py::str>(definedon))
-                          {
-                            std::regex pattern(definedon.cast<string>());
-                            Array<double> defonlist;
-                            for (int i = 0; i < ma->GetNDomains(); i++)
-                              if (regex_match(string(ma->GetMaterial(VOL,i)), pattern))
-                                defonlist.Append(i+1);
-                            flags->SetFlag ("definedon", defonlist);
-                          }
-
-                        if (py::isinstance<py::list> (definedon))
-                          flags->SetFlag ("definedon", makeCArray<double> (definedon));
-
-                        if (py::isinstance<MixedRegion> (definedon))
-                          flags->SetFlag ("definedon", py::cast<MixedRegion>(definedon));
-                        if (py::isinstance<MixedRegionDescriptor> (definedon))
-                          flags->SetFlag ("definedon", py::cast<MixedRegionDescriptor>(definedon));
-
-                        try
-                          {
-                            auto reg = py::cast<Region>(definedon);
-                            flags->SetFlag("definedon", reg);
-                          }
-                        catch(const py::cast_error&)
-                          {}
-                        try
-                          {
-                            auto map = py::cast<std::map<VorB, Region>>(definedon);
-                            flags->SetFlag("definedon", map);
-                          }
-                        catch(const py::cast_error&)
-                          {}
-                        try
-                          {
-                            auto rd = py::cast<RegionDescriptor>(definedon);
-                            flags->SetFlag("definedon", Region(ma, rd.vb, rd.name));
-                          }
-                        catch(const py::cast_error&)
-                          {}
-                        
-                        // py::extract<Region> definedon_reg(definedon);
-                        // if (definedon_reg.check() && definedon_reg().IsVolume())
-                        //   {
-                        //     Array<double> defonlist;
-                        //     for (int i = 0; i < definedon_reg().Mask().Size(); i++)
-                        //       if (definedon_reg().Mask().Test(i))
-                        //         defonlist.Append(i+1);
-                        //     flags->SetFlag ("definedon", defonlist);
-                        //   }
-                        // if (definedon_reg.check() && definedon_reg().VB()==BND)
-                        //   {
-                        //     Array<double> defonlist;
-                        //     flags->SetFlag("definedon", defonlist); //empty
-                        //     for (auto i : Range(definedon_reg().Mask().Size()))
-                        //       if(definedon_reg().Mask().Test(i))
-                        //         defonlist.Append(i+1);
-                        //     flags->SetFlag("definedonbound", defonlist);
-                        //   }
-                      }),
-                     py::arg("order_policy") = py::cpp_function
-                     ([] (ORDER_POLICY op, Flags* flags, py::list info)
-                      {
-                        flags->SetFlag("order_policy", int(op));
-                      })
-                     );
-                     return special;
-                     })
     .def(py::pickle(&fesPickle, (shared_ptr<FESpace>(*)(py::tuple)) fesUnpickle<FESpace>))
     .def("Update", [](shared_ptr<FESpace> self)
          { 
@@ -1253,6 +1190,8 @@ kwargs : kwargs
 
     .def_property_readonly("globalorder", [] (shared_ptr<FESpace> self) { return self->GetOrder(); },
                   "query global order of space")    
+    .def_property_readonly("order_policy", [] (shared_ptr<FESpace> self) { return self->GetOrderPolicy(); },
+                  "order policy of the space")
     .def_property_readonly("type", [] (shared_ptr<FESpace> self) { return self->type; },
                   "type of finite element space")
 
@@ -1292,6 +1231,94 @@ order : object
          )
 
     .def("SetOrder",
+         [](shared_ptr<FESpace> self, Region & region, std::variant<int, std::vector<int>> order,
+            py::object direction)
+         {
+           std::vector<int> o;
+           if (auto p = std::get_if<int> (&order)) o.push_back (*p);
+           else o = std::get<std::vector<int>> (order);
+           if (o.size() < 1 || o.size() > 2)
+             throw py::value_error("order must be a number or two numbers");
+           for (int oi : o)
+             {
+               if (oi < 0) throw py::value_error("order must be non-negative");
+               FESpace::CheckOrder (oi);
+             }
+           if (o.size() == 1)
+             {
+               if (!direction.is_none())
+                 throw py::value_error("a direction needs two orders");
+               self->SetOrder (region, o[0]);
+             }
+           else
+             {
+               shared_ptr<CoefficientFunction> dir;
+               if (!direction.is_none())
+                 dir = py::cast<shared_ptr<CoefficientFunction>> (direction);
+               self->SetOrder (region, IVec<2> (o[0], o[1]), dir);
+             }
+         },
+         py::arg("region"),
+         py::arg("order"), py::arg("direction") = py::none(), docu_string(R"raw_string(
+Order on a region. On a volume region it is the order of the cells; edges and
+faces between cells of different order take the lower one. On a boundary region
+it is the order of the faces and edges of the region.
+
+Parameters:
+
+region : ngsolve.comp.Region
+  input region
+
+order : int, or a tuple of two int
+  input polynomial order. Of two orders the second one is used along the
+  direction, the first one in the other directions. Only for quadrilaterals,
+  hexahedra and prisms.
+
+direction : ngsolve.fem.CoefficientFunction
+  vector-valued, evaluated in the centre of each element. Not needed for
+  prisms, where the second order is the one along the axis.
+)raw_string")
+         )
+
+    .def("SetOrder",
+         [](shared_ptr<FESpace> self, ElementId ei, std::variant<int, std::vector<int>> order)
+         {
+           PyCheckId (*self->GetMeshAccess(), ei);
+           IVec<3> o;
+           if (auto p = std::get_if<int> (&order))
+             o = IVec<3> (*p);
+           else
+             {
+               auto & v = std::get<std::vector<int>> (order);
+               if (v.size() < 1 || v.size() > 3)
+                 throw py::value_error("order must be a number or up to three numbers");
+               for (int k = 0; k < 3; k++)
+                 o[k] = v[min(size_t(k), v.size()-1)];
+             }
+           for (int k = 0; k < 3; k++)
+             {
+               if (o[k] < 0) throw py::value_error("order must be non-negative");
+               FESpace::CheckOrder (o[k]);
+             }
+           self->SetOrder (ei, o);
+         },
+         py::arg("ei"),
+         py::arg("order"), docu_string(R"raw_string(
+Order of a volume element. Its edges and faces take the lowest order of their
+elements. After mesh refinement by bisection the children take over the order.
+
+Parameters:
+
+ei : ngsolve.comp.ElementId
+  input element
+
+order : int, or a tuple of int
+  input polynomial order. A tuple gives the orders in the local directions
+  of a quadrilateral, hexahedron or prism.
+)raw_string")
+         )
+
+    .def("SetOrder",
          [](shared_ptr<FESpace> self, NodeId ni, int order)
          {
            PyCheckId (*self->GetMeshAccess(), ni);
@@ -1311,6 +1338,19 @@ order : int
 
 )raw_string")
          )
+
+    .def("GetOrder",
+         [](shared_ptr<FESpace> self, ElementId ei) -> py::object
+         {
+           PyCheckId (*self->GetMeshAccess(), ei);
+           IVec<3> o = self->GetOrder(ei);
+           if (o[0] == o[1] && o[1] == o[2])
+             return py::cast(o[0]);
+           return py::make_tuple(o[0], o[1], o[2]);
+         },
+         py::arg("ei"),
+         "order of a volume element before the increments for element types.\n"
+         "A tuple if the orders in the local directions are different.\n")
 
     .def("GetOrder",
          [](shared_ptr<FESpace> self, NodeId ni) -> int
@@ -2013,9 +2053,9 @@ component : int
         shared_ptr<BaseMatrix> grad = self->CreateGradient(*fesh1);
         return py::make_tuple(grad, shared_ptr<FESpace>(fesh1));
       })
-    .def("CreateStressSpace", [fes_class] (shared_ptr<HCurlHighOrderFESpace> self, py::kwargs kwargs)
+    .def("CreateStressSpace", [] (shared_ptr<HCurlHighOrderFESpace> self, py::kwargs kwargs)
          {
-           return CreateWithClassFlags(fes_class, self->GetMeshAccess(), kwargs,
+           return CreateWithClassFlags(self->GetMeshAccess(), kwargs,
                                        [&] (Flags flags) { return self->CreateStressSpace(flags); });
          },
          "HDivDiv stress space for TDNNS elasticity with this space as displacement\n"
@@ -2044,9 +2084,9 @@ component : int
          },
          "L2 space of matching order, containing div of this space.\n"
          "B = BilinearForm(div(u)*q*dx) on (HDiv, L2) is geometry-independent.")
-    .def("CreateStressSpace", [fes_class] (shared_ptr<HDivHighOrderFESpace> self, py::kwargs kwargs)
+    .def("CreateStressSpace", [] (shared_ptr<HDivHighOrderFESpace> self, py::kwargs kwargs)
          {
-           return CreateWithClassFlags(fes_class, self->GetMeshAccess(), kwargs,
+           return CreateWithClassFlags(self->GetMeshAccess(), kwargs,
                                        [&] (Flags flags) { return self->CreateStressSpace(flags); });
          },
          "HCurlDiv stress space for MCS (mass conserving mixed stress) with this space as velocity\n"
@@ -2094,9 +2134,9 @@ component : int
   ExportFESpace<HDivDivFESpace> (m, "HDivDiv");
   
   ExportFESpace<HCurlDivFESpace> (m, "HCurlDiv")
-    .def("CreateSymmetryMultiplierSpace", [fes_class] (shared_ptr<HCurlDivFESpace> self, py::kwargs kwargs)
+    .def("CreateSymmetryMultiplierSpace", [] (shared_ptr<HCurlDivFESpace> self, py::kwargs kwargs)
          {
-           return CreateWithClassFlags(fes_class, self->GetMeshAccess(), kwargs,
+           return CreateWithClassFlags(self->GetMeshAccess(), kwargs,
                                        [&] (Flags flags) { return self->CreateSymmetryMultiplierSpace(flags); });
          },
          "Lagrange multiplier for weak stress symmetry, int sigma : eta:\n"
@@ -2153,17 +2193,6 @@ component : int
                     {
                       space->AddOperator(name, vb, dbasis);
                     });
-  export_global.def_static("__special_treated_flags__", [fes_class] ()
-                           {
-                             py::dict special = fes_class.attr("__special_treated_flags__")();
-                             special["basis"] = py::cpp_function
-                               ([] (py::object pybasis, Flags* flags, py::list info)
-                                {
-                                  auto cppbasis = py::cast<shared_ptr<CoefficientFunction>>(pybasis);
-                                  flags -> SetFlag("basis", std::any(cppbasis));
-                                });
-                             return special;
-                           });
 
 
   
@@ -2172,8 +2201,11 @@ component : int
 The periodic fespace is a wrapper around a standard fespace with an 
 additional dof mapping for the periodic degrees of freedom. All dofs 
 on minion boundaries are mapped to their master dofs. Because of this, 
-the mesh needs to be periodic. Low order fespaces are currently not
-supported, so methods using them will not work.
+the mesh needs to be periodic. Periodic spaces have a low order space
+and a multigrid prolongation if the wrapped space has them, the
+prolongation needs a mesh with consistent identification ordering
+(mesh.ngmesh.ConsistentIdentificationOrdering() before refining).
+Quasi-periodic spaces have neither.
 
 Parameters:
 
@@ -2283,9 +2315,9 @@ BND : boolean or None
                   }), py::arg("fespace"))
     .def_property_readonly("base_space", [](DiscontinuousFESpace & self) { return self.GetBaseSpace(); },
                            "the wrapped (conforming) space")
-    .def ("CreateMultiplierSpace", [fes_class] (shared_ptr<DiscontinuousFESpace> self, py::kwargs kwargs)
+    .def ("CreateMultiplierSpace", [] (shared_ptr<DiscontinuousFESpace> self, py::kwargs kwargs)
           {
-            return CreateWithClassFlags(fes_class, self->GetMeshAccess(), kwargs,
+            return CreateWithClassFlags(self->GetMeshAccess(), kwargs,
                                         [&] (Flags flags) { return self->CreateMultiplierSpace(flags); });
           },
           "Lagrange multiplier space re-enforcing the continuity broken by Discontinuous:\n"

@@ -251,7 +251,112 @@ ANY                  1 1 1 1 | 15
     static constexpr int max_dim = 1<<16;
 
     ORDER_POLICY order_policy = OLDSTYLE_ORDER;
-  
+
+  public:
+    /// orders on regions, later entries win.
+    /// VOL: order of the cells, BND, BBND: order of the faces and edges of the region.
+    /// order_dir: different order along the direction, or along the axis of prisms
+    struct RegionOrder
+    {
+      VorB vb; BitArray mask; int order;
+      int order_dir = -1;
+      shared_ptr<CoefficientFunction> direction;
+    };
+
+    /// base orders of the cells and orders on regions, can be shared by linked spaces
+    struct BaseOrders
+    {
+      BaseOrders () = default;
+      BaseOrders (const BaseOrders &) = delete;
+      // only the space which created the orders sets them
+      const void * creator = nullptr;
+      string creator_name;
+      // another space is linked to these orders
+      bool has_links = false;
+      // last change
+      size_t timestamp = 0;
+      // state of mesh and orders seen by UpdateOrderSpecification
+      size_t prepared_mesh = size_t(-1), prepared_spec = size_t(-1);
+      // global order
+      int order = 1;
+      // cell orders are the element orders of the mesh + rel_order
+      bool mesh_orders = false;
+      int rel_order = 0;
+      Array<RegionOrder> region_orders;
+      // orders in local directions of cells in regions with order_dir, -1 .. none
+      Array<IVec<3,short>> region_cell_order;
+      // hp-refined meshes: order - floor(hp_slope*level), not below hp_minorder
+      double hp_slope = 0;
+      int hp_minorder = 0;
+      int hp_maxmeshorder = 1;
+      // orders of cells in their local directions, -1 .. not set; inherited by the children
+      Array<IVec<3,short>> element_order;
+    };
+
+    /// order specification: with et_bonus_order the input of ResolveOrders
+    struct OrderSpecification
+    {
+      shared_ptr<BaseOrders> base = make_shared<BaseOrders>();
+      // linked space: its orders are the base orders + link_offset
+      int link_offset = 0;
+      // order for all nodes of one type, -1 .. not set
+      int order_edge = -1;
+      int order_face = -1;
+      int order_cell = -1;
+      // orders of single edges, faces, cells, -1 .. not set; valid on mesh level node_order_level
+      Array<short> node_order[3];
+      int node_order_level = -1;
+    };
+  protected:
+    OrderSpecification order_spec;
+
+    // order changed: 1 .. dof tables are old, 2 .. orders are not resolved
+    int order_stale = 0;
+    // base orders of this time are resolved
+    size_t order_base_resolved = 0;
+    bool order_linked = false;
+
+    /// take the base orders of the space given by the flag orderlink, offset by relorder
+    bool LinkOrders (const Flags & flags);
+    void CheckOrderCreator () const;
+
+    void SetNodeOrder (int type, size_t nr, int order);
+    void SetRegionOrder (const Region & region, int order, int order_dir = -1,
+                         shared_ptr<CoefficientFunction> direction = nullptr);
+    /// what the order specification takes from the mesh; before ResolveOrders
+    void UpdateOrderSpecification ();
+    void SetCellOrder (ElementId ei, IVec<3> order);
+    bool HasElementOrders () const { return order_spec.base->element_order.Size() > 0; }
+    /// element orders of a refined mesh from the parent elements
+    void InheritElementOrders ();
+    /// order of a cell before shape increments. elementwise: from element or mesh orders
+    IVec<3> CellBaseOrder (ElementId ei, int index, bool & elementwise) const;
+    IVec<3> UnlinkedCellBaseOrder (ElementId ei, int index, bool & elementwise) const;
+    bool HasNodeOrders () const { return order_spec.node_order_level == ma->GetNLevels(); }
+    /// order policy following from the order specification
+    ORDER_POLICY DerivedOrderPolicy () const;
+
+    /// orders of edges, faces and cells from the order specification
+    /// edge_offset: added to all edge orders (first family Nedelec: -1).
+    /// increments_everywhere: edges and faces without a cell of the space get the shape increments, too
+    /// use_increments: false for spaces without shape increments
+    template <typename TO>
+    void ResolveOrders (int minorder,
+                        FlatArray<bool> used_edge, FlatArray<bool> used_face,
+                        FlatArray<TO> order_edge,
+                        FlatArray<IVec<2,TO>> order_face,
+                        FlatArray<IVec<3,TO>> order_cell,
+                        int edge_offset = 0, bool increments_everywhere = false,
+                        bool use_increments = true) const;
+
+    /// spaces with one order per facet: minimum rule, a face with two orders takes the smaller one.
+    /// order_1d: order of the points of a 1D mesh
+    void ResolveFacetOrders (FlatArray<bool> fine_facet, FlatArray<IVec<2>> order_facet, int order_1d);
+    /// link by the flag orderlink (returns true), or fill the base orders from the flags
+    bool InitBaseOrders (const Flags & flags, bool mesh_orders, int rel_order);
+    /// flags for a space linked to the orders of this space, offset relative to this space
+    void SetLinkFlags (Flags & flags, int offset) const;
+
     // size_t order_timestamp = 0;
     BitArray is_atomic_dof;
 
@@ -334,6 +439,19 @@ ANY                  1 1 1 1 | 15
 
     virtual void SetOrder (NodeId ni, int order); 
     virtual int GetOrder (NodeId ni) const; 
+    /// order on a region: cells of a volume region, faces and edges of a boundary region
+    virtual void SetOrder (const Region & region, int order);
+    /// order[1] along the direction (prisms: along the axis), order[0] in the other directions
+    virtual void SetOrder (const Region & region, IVec<2> order, shared_ptr<CoefficientFunction> direction);
+    /// order of a cell in its local directions
+    virtual void SetOrder (ElementId ei, IVec<3> order);
+    virtual IVec<3> GetOrder (ElementId ei) const;
+    virtual ORDER_POLICY GetOrderPolicy () const { return order_policy; }
+    /// the space takes its orders from the space given by the flag orderlink
+    bool IsOrderLinked () const { return order_linked; }
+    virtual const OrderSpecification & GetOrderSpecification () const { return order_spec; }
+    /// takes the orders of regions, elements and single nodes
+    virtual void SetOrderSpecification (const OrderSpecification & spec, bool creator);
 
     /// how many components
     int GetDimension () const { return dimension; }
@@ -841,11 +959,11 @@ ANY                  1 1 1 1 | 15
     size_t GetNDofGlobal() const;
 
     virtual int GetRelOrder() const
-    { 
-      return 0; 
-    } 
+    {
+      return order_spec.base->rel_order;
+    }
 
-    virtual bool VarOrder() const { return 0; }
+    virtual bool VarOrder() const { return order_spec.base->mesh_orders; }
 
     bool timing;
     std::list<std::tuple<std::string,double>> Timing () const;
@@ -1254,7 +1372,7 @@ ANY                  1 1 1 1 | 15
     
     void SetDefinedOn (VorB vb, const BitArray& defon) override;
 
-    DofRange GetRange (int spacenr) const
+    virtual DofRange GetRange (int spacenr) const
     {
       if (spacenr+1 >= cummulative_nd.Size())
         throw Exception("spacenr >= cummulative_nd.Size() in CompoundFESpace!");
@@ -1338,11 +1456,29 @@ ANY                  1 1 1 1 | 15
 
   class NGS_DLL_HEADER CompoundFESpaceAllSame : public CompoundFESpace
   {
-    bool interleaved;
+  protected:
+    // dofs ordered x0,y0,z0,x1,... : components are not contiguous
+    bool interleaved = false;
+    // components with identical dof numbering are added by the derived class
+    CompoundFESpaceAllSame (shared_ptr<MeshAccess> ama, const Flags & flags);
   public:
     CompoundFESpaceAllSame (shared_ptr<FESpace> space, int dim, const Flags & flags,
                             bool checkflags = false);
     virtual string GetClassName () const override;
+
+    using CompoundFESpace::GetRange;
+    DofRange GetRange (int spacenr) const override;
+
+    void UpdateCouplingDofArray() override;
+    void UpdateFreeDofs() override;
+
+    void GetDofNrs (ElementId ei, Array<DofId> & dnums) const override;
+    void GetDofNrs (NodeId ni, Array<DofId> & dnums) const override;
+    void GetVertexDofNrs (int vnr, Array<DofId> & dnums) const override;
+    void GetEdgeDofNrs (int ednr, Array<DofId> & dnums) const override;
+    void GetFaceDofNrs (int fanr, Array<DofId> & dnums) const override;
+    void GetInnerDofNrs (int elnr, Array<DofId> & dnums) const override;
+    void SelectDofs (const string & name, BitArray & dofs) const override;
 
     virtual FiniteElement & GetFE (ElementId ei, Allocator & alloc) const override {
       return *new (alloc) VectorFiniteElement (spaces[0]->GetFE(ei, alloc), spaces.Size());

@@ -56,15 +56,52 @@ namespace ngcomp
     auto flags = fes.GetFlags();
     auto mesh = fes.GetMeshAccess();
     auto type = fes.type;
-    return py::make_tuple(type,mesh,flags);
+
+    // orders of regions, elements and single nodes are not in the flags.
+    // a linked space has the base orders in its flag orderlink
+    auto & spec = fes.GetOrderSpecification();
+    auto & base = *spec.base;
+    bool nodes = spec.node_order_level == mesh->GetNLevels();
+    bool withbase = !flags.AnyFlagDefined ("orderlink") &&
+      (base.region_orders.Size() || base.element_order.Size() || base.has_links);
+    if (!withbase && !nodes)
+      return py::make_tuple(type,mesh,flags);
+
+    py::list nodeorders;
+    for (int i = 0; i < 3; i++)
+      nodeorders.append (nodes ? py::bytes ((const char*)spec.node_order[i].Data(),
+                                            spec.node_order[i].Size()*sizeof(short)) : py::bytes());
+    return py::make_tuple(type,mesh,flags,
+                          py::make_tuple (withbase ? py::cast(spec.base) : py::object(py::none()),
+                                          nodes, nodeorders));
   }
   
   template<typename FESPACE>
   shared_ptr<FESPACE> fesUnpickle(py::tuple state)
   {
-    auto fes = CreateFESpace(state[0].cast<string>(),
-                             state[1].cast<shared_ptr<MeshAccess>>(),
+    auto mesh = state[1].cast<shared_ptr<MeshAccess>>();
+    auto fes = CreateFESpace(state[0].cast<string>(), mesh,
                              state[2].cast<Flags>());
+    if (state.size() > 3)
+      {
+        FESpace::OrderSpecification spec;
+        py::tuple extra = state[3];
+        bool creator = !extra[0].is_none();
+        spec.base = creator ? extra[0].cast<shared_ptr<FESpace::BaseOrders>>()
+          : fes->GetOrderSpecification().base;
+        if (extra[1].cast<bool>())
+          {
+            auto nodeorders = extra[2].cast<py::list>();
+            for (int i = 0; i < 3; i++)
+              {
+                std::string s = nodeorders[i].cast<std::string>();
+                spec.node_order[i].SetSize (s.size()/sizeof(short));
+                memcpy ((void*)spec.node_order[i].Data(), s.data(), s.size());
+              }
+            spec.node_order_level = mesh->GetNLevels();
+          }
+        fes->SetOrderSpecification (spec, creator);
+      }
     fes->Update();
     fes->FinalizeUpdate();
     // MR: connect_auto_update?
@@ -97,6 +134,8 @@ namespace ngcomp
                       info.append(ma);
                       auto flags = CreateFlagsFromKwArgs(kwargs, pyspace, info);
                       auto fes = make_shared<FES>(ma,flags);
+                      if (flags.AnyFlagDefined ("orderlink") && !fes->IsOrderLinked())
+                        throw Exception ("orderlink is not available for space " + fes->GetClassName());
                       fes->Update();
                       fes->FinalizeUpdate();
                       // connect_auto_update(fes.get());
