@@ -461,13 +461,15 @@ namespace ngsfmm
   // P2M, TR = double or float, kappa TK = double or Complex: mom(k) += singular coefficients of the charges
   // w(:,k) at the batches x (relative to the center), i.e. their moments with the regular basis
   constexpr int P2M_MAXORDER = 1024;
+  // bound of the accumulators of a group of weights in P2MMoments, at least 4 weights
+  constexpr size_t P2M_ACCBYTES = size_t(1) << 19;
   template <typename TR, typename TK>
   NGS_DLL_HEADER void P2MMoments (int order, TK kappa, double scale, FlatArray<Vec<3,SIMD<double,FMM_SW>>> x,
                                   SliceMatrix<SIMD<std::complex<TR>,FMM_SW>> w, SliceMatrix<std::complex<TR>> mom,
                                   LocalHeap & lh);
   // res += coefficients of dipoles from the moments of the weights c (dx+i dy)/2, c (dx-i dy)/2, c dz
-  template <typename TR, typename TK>
-  NGS_DLL_HEADER void P2MDipoleFinish (int order, TK kappa, double scale, SliceMatrix<std::complex<TR>> mp,
+  template <typename TR>
+  NGS_DLL_HEADER void P2MDipoleFinish (int order, double kappa, double scale, SliceMatrix<std::complex<TR>> mp,
                                        SliceMatrix<std::complex<TR>> mm, SliceMatrix<std::complex<TR>> mz,
                                        SliceMatrix<std::complex<TR>> res);
 
@@ -1740,22 +1742,27 @@ namespace ngsfmm
       size_t nch = node.simd_charges.Size(), ndi = node.simd_dipoles.Size(), ncd = node.simd_chargedipoles.Size();
       bool dip = ndi+ncd > 0;
       size_t nb = max({nch, ndi, ncd});
-      // P2MGroup: 16 T accumulators, scratch of 2 batches (2*4+rw)(order+1), rw = 2 for a complex radial;
-      // the last order+2: the exponents of besseljs3d
+      // P2MMoments of up to 4K weights: 4 T accumulators per weight (bounded by P2M_ACCBYTES, at least 16 T),
+      // scratch of 2 batches (2*4K+rw)(order+1), rw = 2 for a complex radial; the last order+2: the exponents
+      // of besseljs3d
       constexpr int rw = std::is_same_v<T_Kappa,double> ? 1 : 2;
       TempHeap lh(4*K*nc*sizeof(complex_type) + nb*(4*K*sizeof(TSC) + sizeof(Vec<3,TSR>))
-                  + (16*T + 2*(8+rw)*(order+1) + order+2)*sizeof(TSRT) + 4096);
+                  + (min(16*K*T, max(16*T, P2M_ACCBYTES/sizeof(TSRT))) + 2*(8*K+rw)*(order+1) + order+2)*sizeof(TSRT)
+                  + 4096);
       FlatMatrix<complex_type> mom((dip ? 4 : 1)*K, nc, lh);
       mom = 0.0;
       FlatArray<Vec<3,TSR>> x(nb, lh);
       FlatMatrix<TSC> w(nb, 4*K, lh);
-      // columns col, col+K, col+2K: c (dx+i dy)/2, c (dx-i dy)/2, c dz
+      // columns col, col+K, col+2K: c (dx+i dy)/2, c (dx-i dy)/2, c dz;
+      // a complex kappa goes into these weights, so that P2MDipoleFinish runs with real factors
       auto dipweights = [&](size_t b, size_t col, const auto & c, Vec<3,TSR> d)
       {
         TSRT dx = RoundSIMD<real_type>(d(0)), dy = RoundSIMD<real_type>(d(1)), dz = RoundSIMD<real_type>(d(2));
         for (int k = 0; k < K; k++)
           {
             TSC ck = comp(c,k);
+            if constexpr (!std::is_same_v<T_Kappa,double>)
+              ck = TSC(complex_type(kappa)) * ck;
             w(b, col+k) = TSC(real_type(0.5)*dx, real_type(0.5)*dy) * ck;
             w(b, col+K+k) = TSC(real_type(0.5)*dx, real_type(-0.5)*dy) * ck;
             w(b, col+2*K+k) = TSC(dz, TSRT(0.0)) * ck;
@@ -1794,8 +1801,12 @@ namespace ngsfmm
           P2MMoments<real_type> (order, kappa, scale, x.Range(0,ncd), w.Rows(0,ncd), mom, lh);
         }
       if (dip)
-        P2MDipoleFinish<real_type> (order, kappa, scale, mom.Rows(K,2*K), mom.Rows(2*K,3*K), mom.Rows(3*K,4*K),
-                                    mom.Rows(0,K));
+        {
+          double fkappa = 1.0;
+          if constexpr (std::is_same_v<T_Kappa,double>) fkappa = kappa;
+          P2MDipoleFinish<real_type> (order, fkappa, scale, mom.Rows(K,2*K), mom.Rows(2*K,3*K), mom.Rows(3*K,4*K),
+                                      mom.Rows(0,K));
+        }
 
       auto coefs = node.mp.SH().Coefs();
       for (size_t j = 0; j < nc; j++)

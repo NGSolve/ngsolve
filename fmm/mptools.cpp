@@ -296,26 +296,26 @@ namespace ngsfmm
         }
     }
 
-    // NB batches from row, NW weights from column k0 of w; acc = ur,ui,vr,vi with NW blocks of tab.Size().
+    // NB batches from row, the weights cols of w; acc = ur,ui,vr,vi per (n,m) and weight.
     // Per weight c: U = sum E v Re(sigma c), V = sum E v Im(sigma c), sigma complex for complex kappa.
+    // FIRST: acc is not read (zero); LAST: the lane sums go to mom (row cols[k]) instead of acc.
     // TR = float: positions, E, v and the tables in double, q = E v rounded to float, the rest in float
-    template <typename TR, typename TK, int NB, int NW>
+    template <typename TR, typename TK, int NB, bool FIRST, bool LAST>
     void P2MBatches (const P2MTables & tab, TK kappa, double scale, const Vec<3,P2M_TR> * xs,
-                     SliceMatrix<SIMD<std::complex<TR>,FMM_SW>> w, size_t row, const int * cols,
-                     SIMD<TR,FMM_SW> * const acc[4], SIMD<TR,FMM_SW> * mem)
+                     SliceMatrix<SIMD<std::complex<TR>,FMM_SW>> w, size_t row, FlatArray<int> cols,
+                     SIMD<TR,FMM_SW> * acc, SIMD<TR,FMM_SW> * mem, SliceMatrix<std::complex<TR>> mom)
     {
       using TS = SIMD<TR,FMM_SW>;
       using TC = SIMD<std::complex<TR>,FMM_SW>;
       // TS per radial value
       constexpr int RW = std::is_same_v<TK,double> ? 1 : 2;
-      int p = tab.p;
-      size_t T = tab.Size();
+      int p = tab.p, nw = cols.Size();
       P2M_TR cth[NB], er[NB], ei[NB], wr[NB], wi[NB];
       // mem per batch: radial, then [n][k][re,im] of sigma(n) * weight k
       TS * g[NB];
       for (int b = 0; b < NB; b++)
         {
-          g[b] = mem + b*(p+1)*(2*NW+RW);
+          g[b] = mem + b*(p+1)*(2*nw+RW);
           Vec<3,P2M_TR> x = xs[b];
           P2M_TR r = sqrt(x(0)*x(0)+x(1)*x(1)+x(2)*x(2));
           auto pos = r > P2M_TR(0.0);
@@ -333,11 +333,11 @@ namespace ngsfmm
               for (int n = 0; n <= p; n++)
                 {
                   TS sig = TR(kappa*tab.sq2np1(n)) * g[b][n];
-                  for (int k = 0; k < NW; k++)
+                  for (int k = 0; k < nw; k++)
                     {
                       auto c = w(row+b, cols[k]);
-                      s[(n*NW+k)*2] = sig*c.real();
-                      s[(n*NW+k)*2+1] = sig*c.imag();
+                      s[(n*nw+k)*2] = sig*c.real();
+                      s[(n*nw+k)*2+1] = sig*c.imag();
                     }
                 }
             }
@@ -352,11 +352,11 @@ namespace ngsfmm
               for (int n = 0; n <= p; n++)
                 {
                   TC sig = TC(std::complex<TR>(kappa*tab.sq2np1(n))) * gc[n];
-                  for (int k = 0; k < NW; k++)
+                  for (int k = 0; k < nw; k++)
                     {
                       TC t = sig * w(row+b, cols[k]);
-                      s[(n*NW+k)*2] = t.real();
-                      s[(n*NW+k)*2+1] = t.imag();
+                      s[(n*nw+k)*2] = t.real();
+                      s[(n*nw+k)*2+1] = t.imag();
                     }
                 }
             }
@@ -364,8 +364,6 @@ namespace ngsfmm
           ei[b] = P2M_TR(0.0);
         }
 
-      TS * __restrict ur = acc[0], * __restrict ui = acc[1];
-      TS * __restrict vr = acc[2], * __restrict vi = acc[3];
       for (int m = 0; m <= p; m++)
         {
           // E = ((x+iy)/r)^m prod diagfac / sqrt(4 pi), v(m,m) = 1
@@ -396,13 +394,15 @@ namespace ngsfmm
                       qi[b] = RoundSIMD<TR>(ei[b]*v);
                     }
                 }
-              for (int k = 0; k < NW; k++)
+              for (int k = 0; k < nw; k++)
                 {
-                  size_t i = k*T + o+n;
-                  TS aur = ur[i], aui = ui[i], avr = vr[i], avi = vi[i];
+                  TS * __restrict a = acc + 4*((o+n)*nw + k);
+                  TS aur(0.0), aui(0.0), avr(0.0), avi(0.0);
+                  if constexpr (!FIRST)
+                    { aur = a[0]; aui = a[1]; avr = a[2]; avi = a[3]; }
                   for (int b = 0; b < NB; b++)
                     {
-                      const TS * s = g[b] + RW*(p+1) + (n*NW+k)*2;
+                      const TS * s = g[b] + RW*(p+1) + (n*nw+k)*2;
                       if constexpr (std::is_same_v<TR,double>)
                         {
                           P2M_TR tr = v1[b]*s[0], ti = v1[b]*s[1];
@@ -419,46 +419,19 @@ namespace ngsfmm
                           avi = FMA(qi[b], s[1], avi);
                         }
                     }
-                  ur[i] = aur; ui[i] = aui; vr[i] = avr; vi[i] = avi;
+                  if constexpr (LAST)
+                    {
+                      // coef(n,-m) += iU - V, coef(n,m) += i conj(U) - conj(V)
+                      TR Ur = HSum(aur), Ui = HSum(aui), Vr = HSum(avr), Vi = HSum(avi);
+                      std::complex<TR> * c = &mom(cols[k], n*(n+1));
+                      c[-m] += std::complex<TR>(-Ui-Vr, Ur-Vi);
+                      if (m > 0)
+                        c[m] += std::complex<TR>(Ui-Vr, Ur+Vi);
+                    }
+                  else
+                    { a[0] = aur; a[1] = aui; a[2] = avr; a[3] = avi; }
                 }
             }
-        }
-    }
-
-    template <typename TR, typename TK, int NW>
-    void P2MGroup (const P2MTables & tab, TK kappa, double scale, FlatArray<Vec<3,P2M_TR>> x,
-                   SliceMatrix<SIMD<std::complex<TR>,FMM_SW>> w, const int * cols,
-                   SliceMatrix<std::complex<TR>> mom, LocalHeap & lh)
-    {
-      using TS = SIMD<TR,FMM_SW>;
-      constexpr int RW = std::is_same_v<TK,double> ? 1 : 2;
-      HeapReset hr(lh);
-      size_t T = tab.Size();
-      FlatArray<TS> scratch(2*(tab.p+1)*(2*NW+RW), lh);
-      FlatArray<TS> accmem(4*NW*T, lh);
-      accmem = TS(0.0);
-      TS * acc[4] = { &accmem[0], &accmem[NW*T], &accmem[2*NW*T], &accmem[3*NW*T] };
-      size_t nb = x.Size(), b = 0;
-      for ( ; b+2 <= nb; b += 2)
-        P2MBatches<TR,TK,2,NW> (tab, kappa, scale, &x[b], w, b, cols, acc, scratch.Data());
-      if (b < nb)
-        P2MBatches<TR,TK,1,NW> (tab, kappa, scale, &x[b], w, b, cols, acc, scratch.Data());
-
-      // coef(n,-m) += iU - V, coef(n,m) += i conj(U) - conj(V)
-      int p = tab.p;
-      for (int k = 0; k < NW; k++)
-        {
-          auto row = mom.Row(cols[k]);
-          for (int m = 0; m <= p; m++)
-            for (int n = m; n <= p; n++)
-              {
-                size_t i = k*T + tab.off[m] + n-m;
-                TR Ur = HSum(acc[0][i]), Ui = HSum(acc[1][i]), Vr = HSum(acc[2][i]), Vi = HSum(acc[3][i]);
-                size_t base = n*(n+1);
-                row(base-m) += std::complex<TR>(-Ui-Vr, Ur-Vi);
-                if (m > 0)
-                  row(base+m) += std::complex<TR>(Ui-Vr, Ur+Vi);
-              }
         }
     }
   }
@@ -481,14 +454,40 @@ namespace ngsfmm
               nonzero = true;
         if (nonzero) cols.Append(k);
       }
-    for (size_t k0 = 0; k0 < cols.Size(); k0 += 4)
-      switch (min<size_t>(4, cols.Size()-k0))
-        {
-        case 1: P2MGroup<TR,TK,1> (tab, kappa, scale, x, w, &cols[k0], mom, lh); break;
-        case 2: P2MGroup<TR,TK,2> (tab, kappa, scale, x, w, &cols[k0], mom, lh); break;
-        case 3: P2MGroup<TR,TK,3> (tab, kappa, scale, x, w, &cols[k0], mom, lh); break;
-        default: P2MGroup<TR,TK,4> (tab, kappa, scale, x, w, &cols[k0], mom, lh); break;
-        }
+
+    // sweeps over two batches each, for groups of weights sharing the radial and angular factors of a batch:
+    // all weights for a single sweep, else as many as have their accumulators in P2M_ACCBYTES (at least 4)
+    using TS = SIMD<TR,FMM_SW>;
+    constexpr int RW = std::is_same_v<TK,double> ? 1 : 2;
+    HeapReset hr(lh);
+    size_t T = tab.Size(), nw = cols.Size(), nb = x.Size();
+    size_t ng = nb <= 2 ? nw : min(nw, max<size_t>(4, P2M_ACCBYTES / (4*T*sizeof(TS))));
+    FlatArray<TS> scratch(2*(order+1)*(2*ng+RW), lh);
+    FlatArray<TS> acc(nb > 2 ? 4*ng*T : 0, lh);
+    for (size_t k0 = 0; k0 < nw; k0 += ng)
+      {
+        FlatArray<int> c = cols.Range(k0, min(nw, k0+ng));
+        size_t b = 0;
+        for ( ; b+2 <= nb; b += 2)
+          {
+            bool first = b == 0, last = b+2 == nb;
+            if (first && last)
+              P2MBatches<TR,TK,2,true,true> (tab, kappa, scale, &x[b], w, b, c, acc.Data(), scratch.Data(), mom);
+            else if (first)
+              P2MBatches<TR,TK,2,true,false> (tab, kappa, scale, &x[b], w, b, c, acc.Data(), scratch.Data(), mom);
+            else if (last)
+              P2MBatches<TR,TK,2,false,true> (tab, kappa, scale, &x[b], w, b, c, acc.Data(), scratch.Data(), mom);
+            else
+              P2MBatches<TR,TK,2,false,false> (tab, kappa, scale, &x[b], w, b, c, acc.Data(), scratch.Data(), mom);
+          }
+        if (b < nb)
+          {
+            if (b == 0)
+              P2MBatches<TR,TK,1,true,true> (tab, kappa, scale, &x[b], w, b, c, acc.Data(), scratch.Data(), mom);
+            else
+              P2MBatches<TR,TK,1,false,true> (tab, kappa, scale, &x[b], w, b, c, acc.Data(), scratch.Data(), mom);
+          }
+      }
   }
 
   template void P2MMoments<double,double> (int, double, double, FlatArray<Vec<3,SIMD<double,FMM_SW>>>,
@@ -500,40 +499,44 @@ namespace ngsfmm
   template void P2MMoments<float,Complex> (int, Complex, double, FlatArray<Vec<3,SIMD<double,FMM_SW>>>,
                                            SliceMatrix<SIMD<Complex32,FMM_SW>>, SliceMatrix<Complex32>, LocalHeap &);
 
-  template <typename TR, typename TK>
-  void P2MDipoleFinish (int order, TK kappa, double scale, SliceMatrix<std::complex<TR>> mp,
+  template <typename TR>
+  void P2MDipoleFinish (int order, double kappa, double scale, SliceMatrix<std::complex<TR>> mp,
                         SliceMatrix<std::complex<TR>> mm, SliceMatrix<std::complex<TR>> mz,
                         SliceMatrix<std::complex<TR>> res)
   {
-    // kappa * DirectionalDiffAdd, the direction split into the components of mp, mm, mz
+    // kappa * DirectionalDiffAdd, the direction split into the components of mp, mm, mz;
+    // the factors once per (n,m) for all rows, K = 1 as a constant
     using SH = SphericalHarmonics<std::complex<TR>>;
-    using TF = std::conditional_t<std::is_same_v<TK,double>, TR, std::complex<TR>>;
-    TF is = TF(kappa/scale), s = TF(kappa*scale);
-    for (size_t k = 0; k < res.Height(); k++)
-      {
-        auto Mp = mp.Row(k), Mm = mm.Row(k), Mz = mz.Row(k);
-        auto R = res.Row(k);
-        for (int n = 0; n < order; n++)
-          for (int m = -n; m <= n; m++)
-            {
-              TR amn = SH::CalcAmn(m,n), bmn1 = SH::CalcBmn(-m-1, n+1), bmn2 = SH::CalcBmn(m-1,n+1);
-              size_t i = n*(n+1)+m, i1 = (n+1)*(n+2)+m;
-              R(i1-1) += (is*bmn2) * Mp(i);
-              R(i1) -= (is*amn) * Mz(i);
-              R(i1+1) += (is*bmn1) * Mm(i);
-              R(i) += (-s*bmn2) * Mm(i1-1) + (s*amn) * Mz(i1) - (s*bmn1) * Mp(i1+1);
-            }
-      }
+    auto finish = [order, kappa, scale, mp, mm, mz, res] (auto K)
+    {
+      TR is = TR(kappa/scale), s = TR(kappa*scale);
+      for (int n = 0; n < order; n++)
+        for (int m = -n; m <= n; m++)
+          {
+            TR amn = SH::CalcAmn(m,n), bmn1 = SH::CalcBmn(-m-1, n+1), bmn2 = SH::CalcBmn(m-1,n+1);
+            TR f1 = is*bmn2, f2 = is*amn, f3 = is*bmn1, f4 = -s*bmn2, f5 = s*amn, f6 = s*bmn1;
+            size_t i = n*(n+1)+m, i1 = (n+1)*(n+2)+m;
+            for (size_t k = 0; k < K; k++)
+              {
+                auto Mp = mp.Row(k), Mm = mm.Row(k), Mz = mz.Row(k);
+                auto R = res.Row(k);
+                R(i1-1) += f1 * Mp(i);
+                R(i1) -= f2 * Mz(i);
+                R(i1+1) += f3 * Mm(i);
+                R(i) += f4 * Mm(i1-1) + f5 * Mz(i1) - f6 * Mp(i1+1);
+              }
+          }
+    };
+    if (res.Height() == 1)
+      finish(std::integral_constant<size_t,1>());
+    else
+      finish(res.Height());
   }
 
-  template void P2MDipoleFinish<double,double> (int, double, double, SliceMatrix<Complex>, SliceMatrix<Complex>,
-                                                SliceMatrix<Complex>, SliceMatrix<Complex>);
-  template void P2MDipoleFinish<float,double> (int, double, double, SliceMatrix<Complex32>, SliceMatrix<Complex32>,
-                                               SliceMatrix<Complex32>, SliceMatrix<Complex32>);
-  template void P2MDipoleFinish<double,Complex> (int, Complex, double, SliceMatrix<Complex>, SliceMatrix<Complex>,
-                                                 SliceMatrix<Complex>, SliceMatrix<Complex>);
-  template void P2MDipoleFinish<float,Complex> (int, Complex, double, SliceMatrix<Complex32>, SliceMatrix<Complex32>,
-                                                SliceMatrix<Complex32>, SliceMatrix<Complex32>);
+  template void P2MDipoleFinish<double> (int, double, double, SliceMatrix<Complex>, SliceMatrix<Complex>,
+                                         SliceMatrix<Complex>, SliceMatrix<Complex>);
+  template void P2MDipoleFinish<float> (int, double, double, SliceMatrix<Complex32>, SliceMatrix<Complex32>,
+                                        SliceMatrix<Complex32>, SliceMatrix<Complex32>);
 
   
   
