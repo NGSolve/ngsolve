@@ -23,9 +23,11 @@ namespace ngsfmm
 
   // entry types of the P2MMoments path
   template<typename T>
-  constexpr bool IsP2MEntry = std::is_same_v<T, Complex>;
+  constexpr bool IsP2MEntry = std::is_same_v<T, Complex> || std::is_same_v<T, Complex32>;
   template<int N>
   constexpr bool IsP2MEntry<Vec<N, Complex>> = true;
+  template<int N>
+  constexpr bool IsP2MEntry<Vec<N, Complex32>> = true;
 
 
   constexpr int FMM_SW = 4;
@@ -456,14 +458,18 @@ namespace ngsfmm
                                      FlatMatrix<SIMD<double,FMM_SW>> legfunc,
                                      FlatVector<SIMD<std::complex<T>,FMM_SW>> exp_imphi);
 
-  // P2M for real kappa in double: mom(k) += singular coefficients of the charges w(:,k) at the
+  // P2M for real kappa, TR = double or float: mom(k) += singular coefficients of the charges w(:,k) at the
   // batches x (relative to the center), i.e. their moments with the regular basis
   constexpr int P2M_MAXORDER = 1024;
+  template <typename TR>
   NGS_DLL_HEADER void P2MMoments (int order, double kappa, double scale, FlatArray<Vec<3,SIMD<double,FMM_SW>>> x,
-                                  SliceMatrix<SIMD<Complex,FMM_SW>> w, SliceMatrix<Complex> mom, LocalHeap & lh);
+                                  SliceMatrix<SIMD<std::complex<TR>,FMM_SW>> w, SliceMatrix<std::complex<TR>> mom,
+                                  LocalHeap & lh);
   // res += coefficients of dipoles from the moments of the weights c (dx+i dy)/2, c (dx-i dy)/2, c dz
-  NGS_DLL_HEADER void P2MDipoleFinish (int order, double kappa, double scale, SliceMatrix<Complex> mp,
-                                       SliceMatrix<Complex> mm, SliceMatrix<Complex> mz, SliceMatrix<Complex> res);
+  template <typename TR>
+  NGS_DLL_HEADER void P2MDipoleFinish (int order, double kappa, double scale, SliceMatrix<std::complex<TR>> mp,
+                                       SliceMatrix<std::complex<TR>> mm, SliceMatrix<std::complex<TR>> mz,
+                                       SliceMatrix<std::complex<TR>> res);
 
 
   // besseljs3d: fmm/besseljs3d.hpp
@@ -1717,11 +1723,12 @@ namespace ngsfmm
     static void FastP2M (Node & node) requires fast_p2m
     {
       using TSR = SIMD<double,FMM_SW>;
-      using TSC = SIMD<Complex,FMM_SW>;
+      using TSRT = SIMD<real_type,FMM_SW>;
+      using TSC = SIMD<complex_type,FMM_SW>;
       constexpr int K = VecLength<entry_type>;
       auto comp = [](const auto & c, int k)
       {
-        if constexpr (std::is_same_v<entry_type,Complex>) return c;
+        if constexpr (std::is_same_v<entry_type,complex_type>) return c;
         else return c(k);
       };
 
@@ -1731,21 +1738,23 @@ namespace ngsfmm
       size_t nch = node.simd_charges.Size(), ndi = node.simd_dipoles.Size(), ncd = node.simd_chargedipoles.Size();
       bool dip = ndi+ncd > 0;
       size_t nb = max({nch, ndi, ncd});
-      TempHeap lh(4*K*nc*sizeof(Complex) + nb*(4*K*sizeof(TSC) + sizeof(Vec<3,TSR>))
-                  + (16*T + 18*(order+1))*sizeof(TSR) + 4096);
-      FlatMatrix<Complex> mom((dip ? 4 : 1)*K, nc, lh);
+      // the last order+2: the exponents of besseljs3d
+      TempHeap lh(4*K*nc*sizeof(complex_type) + nb*(4*K*sizeof(TSC) + sizeof(Vec<3,TSR>))
+                  + (16*T + 18*(order+1) + order+2)*sizeof(TSRT) + 4096);
+      FlatMatrix<complex_type> mom((dip ? 4 : 1)*K, nc, lh);
       mom = 0.0;
       FlatArray<Vec<3,TSR>> x(nb, lh);
       FlatMatrix<TSC> w(nb, 4*K, lh);
       // columns col, col+K, col+2K: c (dx+i dy)/2, c (dx-i dy)/2, c dz
       auto dipweights = [&](size_t b, size_t col, const auto & c, Vec<3,TSR> d)
       {
+        TSRT dx = RoundSIMD<real_type>(d(0)), dy = RoundSIMD<real_type>(d(1)), dz = RoundSIMD<real_type>(d(2));
         for (int k = 0; k < K; k++)
           {
             TSC ck = comp(c,k);
-            w(b, col+k) = TSC(0.5*d(0), 0.5*d(1)) * ck;
-            w(b, col+K+k) = TSC(0.5*d(0), -0.5*d(1)) * ck;
-            w(b, col+2*K+k) = TSC(d(2), TSR(0.0)) * ck;
+            w(b, col+k) = TSC(real_type(0.5)*dx, real_type(0.5)*dy) * ck;
+            w(b, col+K+k) = TSC(real_type(0.5)*dx, real_type(-0.5)*dy) * ck;
+            w(b, col+2*K+k) = TSC(dz, TSRT(0.0)) * ck;
           }
       };
 
@@ -1757,7 +1766,7 @@ namespace ngsfmm
               x[b] = xb-node.center;
               for (int k = 0; k < K; k++) w(b,k) = comp(c,k);
             }
-          P2MMoments (order, kappa, scale, x.Range(0,nch), w.Rows(0,nch).Cols(0,K), mom.Rows(0,K), lh);
+          P2MMoments<real_type> (order, kappa, scale, x.Range(0,nch), w.Rows(0,nch).Cols(0,K), mom.Rows(0,K), lh);
         }
       if (ndi)
         {
@@ -1767,7 +1776,7 @@ namespace ngsfmm
               x[b] = xb-node.center;
               dipweights(b, 0, c, d);
             }
-          P2MMoments (order, kappa, scale, x.Range(0,ndi), w.Rows(0,ndi).Cols(0,3*K), mom.Rows(K,4*K), lh);
+          P2MMoments<real_type> (order, kappa, scale, x.Range(0,ndi), w.Rows(0,ndi).Cols(0,3*K), mom.Rows(K,4*K), lh);
         }
       if (ncd)
         {
@@ -1778,14 +1787,15 @@ namespace ngsfmm
               for (int k = 0; k < K; k++) w(b,k) = comp(c,k);
               dipweights(b, K, c2, d);
             }
-          P2MMoments (order, kappa, scale, x.Range(0,ncd), w.Rows(0,ncd), mom, lh);
+          P2MMoments<real_type> (order, kappa, scale, x.Range(0,ncd), w.Rows(0,ncd), mom, lh);
         }
       if (dip)
-        P2MDipoleFinish (order, kappa, scale, mom.Rows(K,2*K), mom.Rows(2*K,3*K), mom.Rows(3*K,4*K), mom.Rows(0,K));
+        P2MDipoleFinish<real_type> (order, kappa, scale, mom.Rows(K,2*K), mom.Rows(2*K,3*K), mom.Rows(3*K,4*K),
+                                    mom.Rows(0,K));
 
       auto coefs = node.mp.SH().Coefs();
       for (size_t j = 0; j < nc; j++)
-        if constexpr (std::is_same_v<entry_type,Complex>)
+        if constexpr (std::is_same_v<entry_type,complex_type>)
           coefs(j) += mom(0,j);
         else
           for (int k = 0; k < K; k++)

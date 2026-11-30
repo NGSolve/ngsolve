@@ -67,6 +67,37 @@ def test_fp32():
     check(FMM(SRC, TGT, fp32=True, **FMM_ARGS) @ q, direct(TGT, SRC, q).real, 1e-5)
 
 
+@pytest.mark.parametrize("minorder", [30, 50])
+def test_fp32_gradient(minorder):
+    r = np.random.default_rng(20261124)
+    src = 1e-3 * r.random((3000, 3))
+    tgt = 1e-3 * r.random((200, 3))
+    q = r.standard_normal(3000)
+    u = FMM(src, tgt, target="gradient", fp32=True, fmm_minorder=minorder, **FMM_ARGS) @ q
+    assert np.all(np.isfinite(u))
+    check(u, direct(tgt, src, q.astype(complex), gradient=True).real, 1e-5)
+
+
+def test_fp32_dipoles():
+    q = Q.real
+    op = FMM(SRC, TGT, source="dipoles", source_normals=NRM, fp32=True, **FMM_ARGS)
+    check(op @ q, direct(TGT, SRC, q, normals=NRM).real, 1e-5)
+
+
+def test_fp32_components_and_curl():
+    kw = dict(kernel="helmholtz", kappa=3.0, fp32=True, **FMM_ARGS)
+    u = FMM(SRC, TGT, components=3, **kw) @ Q3
+    check(u, np.stack([direct(TGT, SRC, Q3[:, c], 3.0) for c in range(3)], axis=1), 1e-5)
+    check(FMM(SRC, TGT, source="curl", components=3, **kw) @ Q3, direct(TGT, SRC, Q3, 3.0, curl=True), 1e-5)
+
+
+@pytest.mark.parametrize("source", ["charges", "dipoles"])
+def test_fp32_helmholtz(source):
+    nrm = NRM if source == "dipoles" else None
+    op = FMM(SRC, TGT, kernel="helmholtz", kappa=20.0, source=source, source_normals=nrm, fp32=True, **FMM_ARGS)
+    check(op @ Q, direct(TGT, SRC, Q, 20.0, normals=nrm), 1e-5)
+
+
 def test_basematrix():
     op = FMM(SRC, TGT, target="gradient", **FMM_ARGS)
     assert op.shape == (3 * M, N)
@@ -99,6 +130,28 @@ def test_coarse_target_leaves(device):
         y = op.mat.CreateRowVector()
         y.data = op.mat.T * x
         check(y.FV().NumPy(), direct(src, tgt, q[:16], 20.0), tol)
+
+
+def test_coarse_target_leaves_gradient():
+    r = np.random.default_rng(20261123)
+    src = 0.05 * r.standard_normal((3000, 3))
+    dirs = r.standard_normal((16, 3))
+    tgt = dirs / np.linalg.norm(dirs, axis=1)[:, None] * np.geomspace(0.1, 1.5, 16)[:, None]
+    op = FMM(src, tgt, kernel="helmholtz", kappa=20.0, target="gradient", **FMM_ARGS)
+    q = r.standard_normal(3000) + 1j * r.standard_normal(3000)
+    check(op @ q, direct(tgt, src, q, 20.0, gradient=True))
+
+
+def test_coarse_target_leaves_dipoles():
+    r = np.random.default_rng(20261123)
+    src = 0.05 * r.standard_normal((3000, 3))
+    nrm = r.standard_normal((3000, 3))
+    nrm /= np.linalg.norm(nrm, axis=1)[:, None]
+    dirs = r.standard_normal((16, 3))
+    tgt = dirs / np.linalg.norm(dirs, axis=1)[:, None] * np.geomspace(0.1, 1.5, 16)[:, None]
+    op = FMM(src, tgt, kernel="helmholtz", kappa=20.0, source="dipoles", source_normals=nrm, **FMM_ARGS)
+    q = r.standard_normal(3000) + 1j * r.standard_normal(3000)
+    check(op @ q, direct(tgt, src, q, 20.0, normals=nrm))
 
 
 def test_singular_expansion():
