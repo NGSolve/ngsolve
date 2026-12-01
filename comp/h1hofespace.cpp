@@ -120,7 +120,23 @@ namespace ngcomp
       for (size_t i = 0; i < mir.Size(); i++)
         hx(i) = x(0,i) / mir[i].GetMeasure();
       static_cast<const BaseScalarFiniteElement&>(fel).AddDualTrans (mir.IR(), hx, y);
-    }    
+    }
+
+    template <typename FEL, class MIR>
+    static void AddTransSIMDIR (const FEL & fel, const MIR & mir,
+                                BareSliceMatrix<SIMD<Complex>> x, BareSliceVector<Complex> y)
+    {
+      STACK_ARRAY(SIMD<double>, memx, mir.Size());
+      FlatVector<SIMD<double>> hx(mir.Size(), &memx[0]);
+      auto & sfel = static_cast<const BaseScalarFiniteElement&>(fel);
+      double * py = reinterpret_cast<double*> (y.Data());
+      for (size_t i = 0; i < mir.Size(); i++)
+        hx(i) = x(0,i).real() / mir[i].GetMeasure();
+      sfel.AddDualTrans (mir.IR(), hx, BareSliceVector<double> (y.Size(), 2*y.Dist(), py));
+      for (size_t i = 0; i < mir.Size(); i++)
+        hx(i) = x(0,i).imag() / mir[i].GetMeasure();
+      sfel.AddDualTrans (mir.IR(), hx, BareSliceVector<double> (y.Size(), 2*y.Dist(), py+1));
+    }
   };
 
 
