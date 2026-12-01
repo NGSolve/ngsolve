@@ -106,7 +106,7 @@ namespace ngsfmm
 
   
   template <typename entry_type>
-  void SphericalHarmonics<entry_type> :: Calc (Vec<3> x, FlatVector<complex_type> shapes)
+  void SphericalHarmonics<entry_type> :: Calc (Vec<3> x, FlatVector<complex_type> shapes) const
   {
     auto [theta, phi] = Polar(x);
 
@@ -140,117 +140,374 @@ namespace ngsfmm
       }
   }
 
-  template <typename T>
-  void CalcSHFactors (int order, Vec<3,SIMD<double,FMM_SW>> x,
-                      FlatMatrix<SIMD<double,FMM_SW>> legfunc, FlatVector<SIMD<std::complex<T>,FMM_SW>> exp_imphi)
+
+  // P2MMoments: tables per order, created on first use
+  namespace
   {
-    using TR = SIMD<double,FMM_SW>;
-    using TC = SIMD<std::complex<T>,FMM_SW>;
+    using P2M_TR = SIMD<double,FMM_SW>;
 
-    // as Polar: on the z-axis (and at 0) phi = 0, theta = 0 for z > 0, pi otherwise
-    TR rho2 = x(0)*x(0)+x(1)*x(1);
-    auto axis = rho2 == TR(0.0);
-    TR invrho = 1.0/sqrt(If(axis, TR(1.0), rho2));
-    TR costheta = If(axis, If(x(2) > TR(0.0), TR(1.0), TR(-1.0)), x(2)/sqrt(If(axis, TR(1.0), rho2+x(2)*x(2))));
-    TC exp_iphi(RoundSIMD<T>(If(axis, TR(1.0), x(0)*invrho)), RoundSIMD<T>(If(axis, TR(0.0), x(1)*invrho)));
+    struct P2MTables
+    {
+      static constexpr int KMAX = 64;
+      int p;
+      Matrix<double> At, Bt;      // Legendre recursion as in NormalizedLegendreFunctions, transposed: (m,n)
+      Vector<double> sq2np1, diagfac;
+      Vector<double> cp, cp1;     // radial seed series at n = p, p+1
+      Vector<double> dn, inv2np1; // -1/((2n+1)(2n+3)), 1/(2n+1)
+      Array<size_t> off;          // accumulator index of (n,m): off[m] + n-m
 
-    // costheta rounded to T as in Calc; EvalAll computes in double for a float costheta too
-    if constexpr (std::is_same_v<T,float>)
-      costheta = TR([costheta](int i) { return double(float(costheta[i])); });
-    NormalizedLegendreFunctions::EvalAll (order, costheta, legfunc);
-
-    TC prod = T(1.0/sqrt(4*M_PI));
-    for (int i = 0; i <= order; i++)
+      P2MTables (int ap)
+        : p(ap), At(ap+1, ap+1), Bt(ap+1, ap+1), sq2np1(ap+1), diagfac(ap+1),
+          cp(KMAX+1), cp1(KMAX+1), dn(ap+2), inv2np1(ap+2), off(ap+2)
       {
-        exp_imphi(i) = prod;
-        prod = prod * -exp_iphi;
+        At = 0.0; Bt = 0.0;
+        for (int n = 0; n <= p; n++) sq2np1(n) = sqrt(2*n+1.0);
+        diagfac(0) = 1;
+        for (int m = 1; m <= p; m++) diagfac(m) = sqrt((2*m-1.0)/(2*m));
+        for (int n = 1; n <= p; n++)
+          {
+            At(n-1,n) = sqrt(2*n-1.0);
+            for (int m = 0; m+2 <= n; m++)
+              {
+                At(m,n) = (2*n-1) / sqrt((n-m+0.0)*(n+m));
+                Bt(m,n) = -sqrt((n+m-1.0)*(n-m-1.0)) / sqrt((n-m+0.0)*(n+m));
+              }
+          }
+        for (int k = 1; k <= KMAX; k++)
+          {
+            cp(k) = -0.5/(k*(2.0*p+2*k+1));
+            cp1(k) = -0.5/(k*(2.0*p+2*k+3));
+          }
+        for (int n = 0; n <= p+1; n++)
+          {
+            dn(n) = -1.0/((2*n+1.0)*(2*n+3));
+            inv2np1(n) = 1.0/(2*n+1);
+          }
+        off[0] = 0;
+        for (int m = 0; m <= p; m++) off[m+1] = off[m] + (p+1-m);
+      }
+      size_t Size() const { return off[p+1]; }
+    };
+
+    struct P2MTableCache
+    {
+      std::array<std::atomic<P2MTables*>, P2M_MAXORDER+1> tabs{};
+      ~P2MTableCache() { for (auto & t : tabs) delete t.load(); }
+      const P2MTables & Get (int p)
+      {
+        if (auto t = tabs[p].load(std::memory_order_acquire)) return *t;
+        auto tn = new P2MTables(p);
+        P2MTables * expected = nullptr;
+        if (tabs[p].compare_exchange_strong(expected, tn, std::memory_order_acq_rel)) return *tn;
+        delete tn;
+        return *expected;
+      }
+    } p2m_tables;
+
+    // g(n) = j_n(z)/s^n via h_n = (2n+1)!! j_n(z)/z^n: series seeds at ns = max(p, |z^2|/8) (no cancellation),
+    // downward h_{n-1} = h_n - z^2 h_{n+1}/((2n+1)(2n+3)); z real or complex
+    template <typename TZ>
+    void P2MRadial (const P2MTables & tab, TZ z, double s, TZ * g)
+    {
+      int p = tab.p;
+      TZ w = z*z;
+      double wmax = 0;
+      for (int l = 0; l < FMM_SW; l++)
+        if constexpr (std::is_same_v<TZ,P2M_TR>)
+          wmax = max(wmax, w[l]);
+        else
+          wmax = max(wmax, abs(Complex(w.real()[l], w.imag()[l])));
+      if (wmax > 64.0*p)
+        {
+          besseljs3d<TZ>(p, z, s, FlatVector<TZ>(p+1, g));
+          return;
+        }
+      int ns = max(p, int(wmax/8)+1);
+      TZ hp1 = 1.0, h = 1.0;
+      if (ns == p)
+        {
+          int K = 0;
+          for (double t = 1; t > 1e-17 && K < P2MTables::KMAX; ) { K++; t *= -wmax*tab.cp(K); }
+          for (int k = K; k >= 1; k--)
+            {
+              hp1 = FMA(w*tab.cp1(k), hp1, TZ(1.0));
+              h = FMA(w*tab.cp(k), h, TZ(1.0));
+            }
+        }
+      else
+        {
+          int K = 0;
+          for (double t = 1; t > 1e-17 && K < 1000; ) { K++; t *= 0.5*wmax/(K*(2.0*ns+2*K+1)); }
+          for (int k = K; k >= 1; k--)
+            {
+              hp1 = FMA(w*(-0.5/(k*(2.0*ns+2*k+3))), hp1, TZ(1.0));
+              h = FMA(w*(-0.5/(k*(2.0*ns+2*k+1))), h, TZ(1.0));
+            }
+          for (int n = ns; n > p; n--)
+            {
+              TZ hm = FMA(w*(-1.0/((2*n+1.0)*(2*n+3))), hp1, h);
+              hp1 = h; h = hm;
+            }
+        }
+      g[p] = h;
+      for (int n = p; n >= 1; n--)
+        {
+          TZ hm = FMA(w*tab.dn(n), hp1, h);
+          hp1 = h; h = hm;
+          g[n-1] = h;
+        }
+      TZ zs = z*(1.0/s), F = 1.0;
+      for (int n = 1; n <= p; n++)
+        {
+          F *= zs*tab.inv2np1(n);
+          g[n] *= F;
+        }
+    }
+
+    // NB batches from row, the weights cols of w; acc = ur,ui,vr,vi per (n,m) and weight.
+    // Per weight c: U = sum E v Re(sigma c), V = sum E v Im(sigma c), sigma complex for complex kappa.
+    // FIRST: acc is not read (zero); LAST: the lane sums go to mom (row cols[k]) instead of acc.
+    // TR = float: positions, E, v and the tables in double, q = E v rounded to float, the rest in float
+    template <typename TR, typename TK, int NB, bool FIRST, bool LAST>
+    void P2MBatches (const P2MTables & tab, TK kappa, double scale, const Vec<3,P2M_TR> * xs,
+                     SliceMatrix<SIMD<std::complex<TR>,FMM_SW>> w, size_t row, FlatArray<int> cols,
+                     SIMD<TR,FMM_SW> * acc, SIMD<TR,FMM_SW> * mem, SliceMatrix<std::complex<TR>> mom)
+    {
+      using TS = SIMD<TR,FMM_SW>;
+      using TC = SIMD<std::complex<TR>,FMM_SW>;
+      // TS per radial value
+      constexpr int RW = std::is_same_v<TK,double> ? 1 : 2;
+      int p = tab.p, nw = cols.Size();
+      P2M_TR cth[NB], er[NB], ei[NB], wr[NB], wi[NB];
+      // mem per batch: radial, then [n][k][re,im] of sigma(n) * weight k
+      TS * g[NB];
+      for (int b = 0; b < NB; b++)
+        {
+          g[b] = mem + b*(p+1)*(2*nw+RW);
+          Vec<3,P2M_TR> x = xs[b];
+          P2M_TR r = sqrt(x(0)*x(0)+x(1)*x(1)+x(2)*x(2));
+          auto pos = r > P2M_TR(0.0);
+          P2M_TR invr = If(pos, 1.0/If(pos, r, P2M_TR(1.0)), P2M_TR(0.0));
+          cth[b] = If(pos, x(2)*invr, P2M_TR(1.0));
+          wr[b] = x(0)*invr;
+          wi[b] = x(1)*invr;
+          if constexpr (RW == 1)
+            {
+              if constexpr (std::is_same_v<TR,double>)
+                P2MRadial(tab, kappa*r, scale, g[b]);
+              else
+                besseljs3d<TS>(p, TS(TR(kappa))*RoundSIMD<TR>(r), scale, FlatVector<TS>(p+1, g[b]));
+              TS * s = g[b] + RW*(p+1);
+              for (int n = 0; n <= p; n++)
+                {
+                  TS sig = TR(kappa*tab.sq2np1(n)) * g[b][n];
+                  for (int k = 0; k < nw; k++)
+                    {
+                      auto c = w(row+b, cols[k]);
+                      s[(n*nw+k)*2] = sig*c.real();
+                      s[(n*nw+k)*2+1] = sig*c.imag();
+                    }
+                }
+            }
+          else
+            {
+              TC * gc = reinterpret_cast<TC*>(g[b]);
+              if constexpr (std::is_same_v<TR,double>)
+                P2MRadial(tab, TC(kappa)*r, scale, gc);
+              else
+                besseljs3d<TC>(p, TC(Complex32(kappa))*RoundSIMD<TR>(r), scale, FlatVector<TC>(p+1, gc));
+              TS * s = g[b] + RW*(p+1);
+              for (int n = 0; n <= p; n++)
+                {
+                  TC sig = TC(std::complex<TR>(kappa*tab.sq2np1(n))) * gc[n];
+                  for (int k = 0; k < nw; k++)
+                    {
+                      TC t = sig * w(row+b, cols[k]);
+                      s[(n*nw+k)*2] = t.real();
+                      s[(n*nw+k)*2+1] = t.imag();
+                    }
+                }
+            }
+          er[b] = P2M_TR(1.0/sqrt(4*M_PI));
+          ei[b] = P2M_TR(0.0);
+        }
+
+      for (int m = 0; m <= p; m++)
+        {
+          // E = ((x+iy)/r)^m prod diagfac / sqrt(4 pi), v(m,m) = 1
+          if (m > 0)
+            for (int b = 0; b < NB; b++)
+              {
+                double f = tab.diagfac(m);
+                P2M_TR nr = f*(er[b]*wr[b] - ei[b]*wi[b]);
+                P2M_TR ni = f*(er[b]*wi[b] + ei[b]*wr[b]);
+                er[b] = nr; ei[b] = ni;
+              }
+          size_t o = tab.off[m] - m;
+          const double * A = &tab.At(m,0);
+          const double * B = &tab.Bt(m,0);
+          P2M_TR v1[NB], v2[NB];
+          for (int b = 0; b < NB; b++) { v1[b] = P2M_TR(0.0); v2[b] = P2M_TR(0.0); }
+          for (int n = m; n <= p; n++)
+            {
+              [[maybe_unused]] TS qr[NB], qi[NB];
+              for (int b = 0; b < NB; b++)
+                {
+                  P2M_TR v = (n == m) ? P2M_TR(1.0) : FMA(A[n]*cth[b], v1[b], B[n]*v2[b]);
+                  v2[b] = v1[b]; v1[b] = v;
+                  // float: v overflows and E underflows, their product is bounded
+                  if constexpr (!std::is_same_v<TR,double>)
+                    {
+                      qr[b] = RoundSIMD<TR>(er[b]*v);
+                      qi[b] = RoundSIMD<TR>(ei[b]*v);
+                    }
+                }
+              for (int k = 0; k < nw; k++)
+                {
+                  TS * __restrict a = acc + 4*((o+n)*nw + k);
+                  TS aur(0.0), aui(0.0), avr(0.0), avi(0.0);
+                  if constexpr (!FIRST)
+                    { aur = a[0]; aui = a[1]; avr = a[2]; avi = a[3]; }
+                  for (int b = 0; b < NB; b++)
+                    {
+                      const TS * s = g[b] + RW*(p+1) + (n*nw+k)*2;
+                      if constexpr (std::is_same_v<TR,double>)
+                        {
+                          P2M_TR tr = v1[b]*s[0], ti = v1[b]*s[1];
+                          aur = FMA(er[b], tr, aur);
+                          aui = FMA(ei[b], tr, aui);
+                          avr = FMA(er[b], ti, avr);
+                          avi = FMA(ei[b], ti, avi);
+                        }
+                      else
+                        {
+                          aur = FMA(qr[b], s[0], aur);
+                          aui = FMA(qi[b], s[0], aui);
+                          avr = FMA(qr[b], s[1], avr);
+                          avi = FMA(qi[b], s[1], avi);
+                        }
+                    }
+                  if constexpr (LAST)
+                    {
+                      // coef(n,-m) += iU - V, coef(n,m) += i conj(U) - conj(V)
+                      TR Ur = HSum(aur), Ui = HSum(aui), Vr = HSum(avr), Vi = HSum(avi);
+                      std::complex<TR> * c = &mom(cols[k], n*(n+1));
+                      c[-m] += std::complex<TR>(-Ui-Vr, Ur-Vi);
+                      if (m > 0)
+                        c[m] += std::complex<TR>(Ui-Vr, Ur+Vi);
+                    }
+                  else
+                    { a[0] = aur; a[1] = aui; a[2] = avr; a[3] = avi; }
+                }
+            }
+        }
+    }
+  }
+
+  template <typename TR, typename TK>
+  void P2MMoments (int order, TK kappa, double scale, FlatArray<Vec<3,SIMD<double,FMM_SW>>> x,
+                   SliceMatrix<SIMD<std::complex<TR>,FMM_SW>> w, SliceMatrix<std::complex<TR>> mom, LocalHeap & lh)
+  {
+    if (order > P2M_MAXORDER)
+      throw Exception("P2MMoments: order "+ToString(order)+" > P2M_MAXORDER");
+    const P2MTables & tab = p2m_tables.Get(order);
+    // weights that vanish on all sources are skipped (e.g. the zero components of Lame sources)
+    ArrayMem<int,64> cols;
+    for (size_t k = 0; k < w.Width(); k++)
+      {
+        bool nonzero = false;
+        for (size_t b = 0; b < x.Size() && !nonzero; b++)
+          for (int l = 0; l < FMM_SW; l++)
+            if (w(b,k).real()[l] != 0.0 || w(b,k).imag()[l] != 0.0)
+              nonzero = true;
+        if (nonzero) cols.Append(k);
+      }
+
+    // sweeps over two batches each, for groups of weights sharing the radial and angular factors of a batch:
+    // all weights for a single sweep, else as many as have their accumulators in P2M_ACCBYTES (at least 4)
+    using TS = SIMD<TR,FMM_SW>;
+    constexpr int RW = std::is_same_v<TK,double> ? 1 : 2;
+    HeapReset hr(lh);
+    size_t T = tab.Size(), nw = cols.Size(), nb = x.Size();
+    size_t ng = nb <= 2 ? nw : min(nw, max<size_t>(4, P2M_ACCBYTES / (4*T*sizeof(TS))));
+    FlatArray<TS> scratch(2*(order+1)*(2*ng+RW), lh);
+    FlatArray<TS> acc(nb > 2 ? 4*ng*T : 0, lh);
+    for (size_t k0 = 0; k0 < nw; k0 += ng)
+      {
+        FlatArray<int> c = cols.Range(k0, min(nw, k0+ng));
+        size_t b = 0;
+        for ( ; b+2 <= nb; b += 2)
+          {
+            bool first = b == 0, last = b+2 == nb;
+            if (first && last)
+              P2MBatches<TR,TK,2,true,true> (tab, kappa, scale, &x[b], w, b, c, acc.Data(), scratch.Data(), mom);
+            else if (first)
+              P2MBatches<TR,TK,2,true,false> (tab, kappa, scale, &x[b], w, b, c, acc.Data(), scratch.Data(), mom);
+            else if (last)
+              P2MBatches<TR,TK,2,false,true> (tab, kappa, scale, &x[b], w, b, c, acc.Data(), scratch.Data(), mom);
+            else
+              P2MBatches<TR,TK,2,false,false> (tab, kappa, scale, &x[b], w, b, c, acc.Data(), scratch.Data(), mom);
+          }
+        if (b < nb)
+          {
+            if (b == 0)
+              P2MBatches<TR,TK,1,true,true> (tab, kappa, scale, &x[b], w, b, c, acc.Data(), scratch.Data(), mom);
+            else
+              P2MBatches<TR,TK,1,false,true> (tab, kappa, scale, &x[b], w, b, c, acc.Data(), scratch.Data(), mom);
+          }
       }
   }
 
-  template void CalcSHFactors<double> (int, Vec<3,SIMD<double,FMM_SW>>, FlatMatrix<SIMD<double,FMM_SW>>,
-                                       FlatVector<SIMD<Complex,FMM_SW>>);
-  template void CalcSHFactors<float> (int, Vec<3,SIMD<double,FMM_SW>>, FlatMatrix<SIMD<double,FMM_SW>>,
-                                      FlatVector<SIMD<Complex32,FMM_SW>>);
+  template void P2MMoments<double,double> (int, double, double, FlatArray<Vec<3,SIMD<double,FMM_SW>>>,
+                                           SliceMatrix<SIMD<Complex,FMM_SW>>, SliceMatrix<Complex>, LocalHeap &);
+  template void P2MMoments<float,double> (int, double, double, FlatArray<Vec<3,SIMD<double,FMM_SW>>>,
+                                          SliceMatrix<SIMD<Complex32,FMM_SW>>, SliceMatrix<Complex32>, LocalHeap &);
+  template void P2MMoments<double,Complex> (int, Complex, double, FlatArray<Vec<3,SIMD<double,FMM_SW>>>,
+                                            SliceMatrix<SIMD<Complex,FMM_SW>>, SliceMatrix<Complex>, LocalHeap &);
+  template void P2MMoments<float,Complex> (int, Complex, double, FlatArray<Vec<3,SIMD<double,FMM_SW>>>,
+                                           SliceMatrix<SIMD<Complex32,FMM_SW>>, SliceMatrix<Complex32>, LocalHeap &);
 
-  
-  
-
-  // Nail A. Gumerov and Ramani Duraiswami book, formula (2.2.12)
-  // add directional derivative divided by kappa to res, both multipoles need same scaling
-  template <typename entry_type>  
-  void SphericalHarmonics<entry_type> ::
-  DirectionalDiffAdd (Vec<3> d, SphericalHarmonics<entry_type> & res, real_type scale) const
+  template <typename TR>
+  void P2MDipoleFinish (int order, double kappa, double scale, SliceMatrix<std::complex<TR>> mp,
+                        SliceMatrix<std::complex<TR>> mm, SliceMatrix<std::complex<TR>> mz,
+                        SliceMatrix<std::complex<TR>> res)
   {
-    DirectionalDiffAdd (d, res, scale, real_type(1.0/scale));
+    // the directional derivative (Gumerov and Duraiswami, formula (2.2.12)), the direction split into the components
+    // of mp, mm, mz;
+    // the factors once per (n,m) for all rows, K = 1 as a constant
+    using SH = SphericalHarmonics<std::complex<TR>>;
+    auto finish = [order, kappa, scale, mp, mm, mz, res] (auto K)
+    {
+      TR is = TR(kappa/scale), s = TR(kappa*scale);
+      for (int n = 0; n < order; n++)
+        for (int m = -n; m <= n; m++)
+          {
+            TR amn = SH::CalcAmn(m,n), bmn1 = SH::CalcBmn(-m-1, n+1), bmn2 = SH::CalcBmn(m-1,n+1);
+            TR f1 = is*bmn2, f2 = is*amn, f3 = is*bmn1, f4 = -s*bmn2, f5 = s*amn, f6 = s*bmn1;
+            size_t i = n*(n+1)+m, i1 = (n+1)*(n+2)+m;
+            for (size_t k = 0; k < K; k++)
+              {
+                auto Mp = mp.Row(k), Mm = mm.Row(k), Mz = mz.Row(k);
+                auto R = res.Row(k);
+                R(i1-1) += f1 * Mp(i);
+                R(i1) -= f2 * Mz(i);
+                R(i1+1) += f3 * Mm(i);
+                R(i) += f4 * Mm(i1-1) + f5 * Mz(i1) - f6 * Mp(i1+1);
+              }
+          }
+    };
+    if (res.Height() == 1)
+      finish(std::integral_constant<size_t,1>());
+    else
+      finish(res.Height());
   }
 
-  template <typename entry_type>
-  void SphericalHarmonics<entry_type> ::
-  DirectionalDiffAdd (Vec<3> d, SphericalHarmonics<entry_type> & res, real_type scale, real_type invscale) const
-  {
-    // static Timer t("mptool Directional Diff Add"); RegionTimer rg(t);
-    
-    real_type fx = d(0);
-    real_type fy = d(1);
-    real_type fz = d(2);
-      
-    for (int n = 0; n < order; n++)
-      for (int m = -n; m <= n; m++)
-        {
-          real_type amn = CalcAmn(m,n);
-          real_type bmn1 = CalcBmn(-m-1, n+1);
-          real_type bmn2 = CalcBmn(m-1,n+1);
-            
-          res.Coef(n+1, m-1) += invscale * complex_type(0.5*fx,0.5*fy)*bmn2 * Coef(n,m);
-          res.Coef(n+1, m  ) -= invscale * fz*amn * Coef(n,m);                
-          res.Coef(n+1, m+1) += invscale * complex_type(0.5*fx,-0.5*fy)*bmn1 * Coef(n,m);
-            
-          res.Coef(n, m) += scale * complex_type(-0.5*fx,0.5*fy)*bmn2 * Coef(n+1,m-1);
-          res.Coef(n, m) += scale * fz*amn * Coef(n+1,m);
-          res.Coef(n, m) += scale * complex_type(-0.5*fx,-0.5*fy)*bmn1 * Coef(n+1,m+1);
-        }
-  }
+  template void P2MDipoleFinish<double> (int, double, double, SliceMatrix<Complex>, SliceMatrix<Complex>,
+                                         SliceMatrix<Complex>, SliceMatrix<Complex>);
+  template void P2MDipoleFinish<float> (int, double, double, SliceMatrix<Complex32>, SliceMatrix<Complex32>,
+                                        SliceMatrix<Complex32>, SliceMatrix<Complex32>);
 
-  template <typename TSCAL>
-  void DirectionalDiffAdd (int order, Vec<3,SIMD<double,FMM_SW>> d,
-                           FlatVector<SIMD<TSCAL,FMM_SW>> coefs, FlatVector<SIMD<TSCAL,FMM_SW>> res,
-                           typename SphericalHarmonics<TSCAL>::real_type scale,
-                           typename SphericalHarmonics<TSCAL>::real_type invscale)
-  {
-    using TC = SIMD<TSCAL,FMM_SW>;
-    using SH = SphericalHarmonics<TSCAL>;
-    using real_type = typename SH::real_type;
-    using TR = SIMD<real_type,FMM_SW>;
-    TR fx = RoundSIMD<real_type>(d(0)), fy = RoundSIMD<real_type>(d(1)), fz = RoundSIMD<real_type>(d(2));
-    real_type h = 0.5;
-    // the factors of the member function in front of amn, bmn
-    TC ifp = invscale * TC(h*fx, h*fy), ifm = invscale * TC(h*fx, -h*fy);
-    TC sfp = scale * TC(-h*fx, h*fy), sfm = scale * TC(-h*fx, -h*fy);
-    TR ifz = invscale * fz, sfz = scale * fz;
 
-    for (int n = 0; n < order; n++)
-      for (int m = -n; m <= n; m++)
-        {
-          real_type amn = SH::CalcAmn(m,n);
-          real_type bmn1 = SH::CalcBmn(-m-1, n+1);
-          real_type bmn2 = SH::CalcBmn(m-1,n+1);
-          size_t i = n*(n+1)+m, i1 = (n+1)*(n+2)+m;   // (n,m), (n+1,m)
-          TC c = coefs(i);
-
-          res(i1-1) += ifp*bmn2 * c;
-          res(i1) -= ifz*amn * c;
-          res(i1+1) += ifm*bmn1 * c;
-
-          res(i) += sfp*bmn2 * coefs(i1-1);
-          res(i) += sfz*amn * coefs(i1);
-          res(i) += sfm*bmn1 * coefs(i1+1);
-        }
-  }
-
-  template void DirectionalDiffAdd<Complex> (int, Vec<3,SIMD<double,FMM_SW>>, FlatVector<SIMD<Complex,FMM_SW>>,
-                                             FlatVector<SIMD<Complex,FMM_SW>>, double, double);
-  template void DirectionalDiffAdd<Complex32> (int, Vec<3,SIMD<double,FMM_SW>>, FlatVector<SIMD<Complex32,FMM_SW>>,
-                                               FlatVector<SIMD<Complex32,FMM_SW>>, float, float);
 
 
   template <typename entry_type>
@@ -988,71 +1245,47 @@ namespace ngsfmm
   template <typename RADIAL, typename entry_type, typename T_Kappa>
   entry_type SphericalExpansion<RADIAL,entry_type,T_Kappa> :: EvalDirectionalDerivative (Vec<3> x, Vec<3> d) const
   {
-    if (sh.Order() < 0) return entry_type{0.0};
-    auto & lh = TLHeap();
-    HeapReset hr(lh);
-    SphericalExpansion<RADIAL, entry_type,T_Kappa> tmp(Order(), kappa, RTyp(), lh);
-    this->SH().DirectionalDiffAdd(d, tmp.SH(), Scale());
-    return complex_type(kappa) * tmp.Eval(x);
-  }
-
-
-  template <typename RADIAL, typename entry_type, typename T_Kappa>
-  void SphericalExpansion<RADIAL,entry_type,T_Kappa> :: AddCharge (Vec<3> x, entry_type c)
-  {
-    // static Timer t("mptool AddCharge"); RegionTimer reg(t);
-    
-    if constexpr (!std::is_same<RADIAL,Singular>())
-      throw Exception("AddCharge assumes singular MP");
-    
-    using radial_type = std::conditional_t<IsComplex<T_Kappa>(),complex_type,real_type>;
-    auto & lh = TLHeap();
-    HeapReset hr(lh);
-    FlatVector<radial_type> radial(sh.Order()+1, lh);
-    FlatVector<complex_type> sh_shapes(sqr (sh.Order()+1), lh);
-    
-    // SphericalBessel(sh.Order(), kappa*L2Norm(x), Scale(), radial);
-    besseljs3d<radial_type>(sh.Order(), radial_type(kappa)*real_type(L2Norm(x)), Scale(), radial);
-    sh.Calc(x, sh_shapes);
-
-    for (int i = 0; i <= sh.Order(); i++)
-      {
-        entry_type radc = complex_type(kappa)*radial(i) * complex_type(0,1) * c;
-        for (auto j : IntRange(sqr(i), sqr(i+1)))
-          sh.Coefs()(j) += Conj(sh_shapes(j)) * radc;
-      }
+    auto grad = EvalGradient(x);
+    return real_type(d(0))*grad(0) + real_type(d(1))*grad(1) + real_type(d(2))*grad(2);
   }
 
   template <typename RADIAL, typename entry_type, typename T_Kappa>
-  void SphericalExpansion<RADIAL, entry_type, T_Kappa> :: AddDipole (Vec<3> x, Vec<3> d, entry_type c)
+  Vec<3,entry_type> SphericalExpansion<RADIAL,entry_type,T_Kappa> :: EvalGradient (Vec<3> x) const
   {
-    // static Timer t("mptool AddDipole"); RegionTimer rg(t);      
-    /*
-      double eps = 1e-4;
-      AddCharge(x+eps*d, -c/(2*eps));
-      AddCharge(x-eps*d, c/(2*eps));
-      return;
-    */
-      
-    if constexpr (!std::is_same<RADIAL,Singular>())
-      throw Exception("AddDipole assumes singular MP");
-
+    // kappa sum_nm a_nm grad B_nm(x), basis B = radial * Y; grad B_nm by the recursion of P2MDipoleFinish, transposed:
+    // d/dd = kappa ((dx+i dy)/2 Sp + (dx-i dy)/2 Sm + dz Sz)
+    using SH = SphericalHarmonics<entry_type>;
+    Vec<3,entry_type> grad(entry_type{0.0});
+    int order = sh.Order();
+    if (order < 0) return grad;
     auto & lh = TLHeap();
     HeapReset hr(lh);
-    SphericalExpansion<Singular, entry_type, T_Kappa> tmp(Order(), kappa, RTyp(), lh);
-    if constexpr (std::is_same_v<real_type,float>)
-      {
-        // kappa^2 c underflows in float for Laplace (kappa = 1e-16): only the phase of the second kappa here,
-        // |kappa| in the derivative's factors
-        double k = abs(kappa), s = Scale();
-        tmp.AddCharge(x, complex_type(kappa/k)*c);
-        tmp.SH().DirectionalDiffAdd (d, this->SH(), real_type(k*s), real_type(k/s));
-      }
-    else
-      {
-        tmp.AddCharge(x, complex_type(kappa)*c);
-        tmp.SH().DirectionalDiffAdd (d, this->SH(), Scale());
-      }
+    FlatVector<complex_type> radial(order+1, lh);
+    FlatVector<complex_type> basis(sqr(order+1), lh);
+    RADIAL::Eval(order, kappa*L2Norm(x), Scale(), radial);
+    sh.Calc(x, basis);
+    for (int n = 0; n <= order; n++)
+      for (int i = n*n; i < (n+1)*(n+1); i++)
+        basis(i) *= radial(n);
+
+    auto a = sh.Coefs();
+    real_type s = Scale(), is = 1/s;
+    entry_type Sp{0.0}, Sm{0.0}, Sz{0.0};
+    for (int n = 0; n < order; n++)
+      for (int m = -n; m <= n; m++)
+        {
+          real_type amn = SH::CalcAmn(m,n), bmn1 = SH::CalcBmn(-m-1, n+1), bmn2 = SH::CalcBmn(m-1, n+1);
+          size_t i = n*(n+1)+m, i1 = (n+1)*(n+2)+m;
+          complex_type bi = basis(i);
+          Sp += basis(i1-1) * ((is*bmn2) * a(i)) - bi * ((s*bmn1) * a(i1+1));
+          Sm += basis(i1+1) * ((is*bmn1) * a(i)) - bi * ((s*bmn2) * a(i1-1));
+          Sz += bi * ((s*amn) * a(i1)) - basis(i1) * ((is*amn) * a(i));
+        }
+    complex_type k(kappa);
+    grad(0) = (real_type(0.5)*k) * (Sp+Sm);
+    grad(1) = (real_type(0.5)*k*complex_type(0,1)) * (Sp-Sm);
+    grad(2) = k * Sz;
+    return grad;
   }
 
 
@@ -1076,31 +1309,6 @@ namespace ngsfmm
     tmp.SH().RotateY(-theta);
     tmp.SH().RotateZ(-phi);
     this->SH().Coefs() += tmp.SH().Coefs();
-  }
-
-
-  
-  
-  template <typename RADIAL, typename entry_type, typename T_Kappa>
-  void SphericalExpansion<RADIAL, entry_type, T_Kappa> :: AddCurrent (Vec<3> sp, Vec<3> ep, complex_type j, int num)
-  {
-    if constexpr (!std::is_same<RADIAL,Singular>() || !std::is_same<entry_type, Vec<3,complex_type>>())
-      throw Exception("AddCurrent needs a singular vectorial MP");
-
-    Vec<3> tau = ep-sp;
-    Vec<3> tau_num = 1.0/num *  tau;
-    for (int i = 0; i < num; i++)
-      {
-        for (int k = 0; k < 3; k++)
-          {
-            Vec<3> ek{0.0}; ek(k) = 1;
-            Vec<3> cp = Cross(tau, ek);
-            Vec<3,complex_type> source{0.0};
-            source(k) = j/real_type(num);
-            if constexpr (std::is_same<entry_type, Vec<3,complex_type>>())
-              AddDipole (sp+(i+0.5)*tau_num, cp, source);
-          }
-      }
   }
 
 

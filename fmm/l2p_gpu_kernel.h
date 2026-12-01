@@ -50,7 +50,7 @@ GPU_FUNC Complex<REAL> L2PWeight (Complex<REAL> r, REAL y, REAL t) { return r*(y
 
 struct L2PGrad3 { Complex<REAL> x, y, z; };
 
-// the derivative expansions of DirectionalDiffAdd (mptools.cpp, Gumerov and Duraiswami 2.2.12) along w+ = (x+iy)/2,
+// the derivative expansions of P2MDipoleFinish (mptools.cpp, Gumerov and Duraiswami 2.2.12) along w+ = (x+iy)/2,
 // w- = (x-iy)/2 and z at (n,m), gathered from coef as the P2M gather: kis = kappa/scale on the degree n-1 terms,
 // ks = kappa*scale on the degree n+1 terms (the factor kappa of EvalDirectionalDerivative folded in)
 template <typename C, typename K>

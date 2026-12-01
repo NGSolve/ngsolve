@@ -60,6 +60,57 @@ def test_singularmltransform():
     assert val1 == pytest.approx(val2)
 
 
+def _helmholtz_kernel(p, y, kappa):
+    """G(p-y) = exp(i kappa r)/(4 pi r) and its gradient in p, for all pairs of rows of p and y"""
+    d = p[:, None, :] - y[None, :, :]
+    r = np.linalg.norm(d, axis=2)
+    G = np.exp(1j * kappa * r) / (4 * np.pi * r)
+    return G, ((1j * kappa * r - 1) * G / r**2)[:, :, None] * d
+
+
+@pytest.mark.parametrize("kappa, order", [(1e-16, 30), (20, 60)])
+def test_single_expansion_sources(kappa, order):
+    # the source positions are relative to the centre of the expansion, the evaluation subtracts the centre
+    mesh = Mesh(OCCGeometry(Box((-10, -10, -10), (10, 10, 10))).GenerateMesh(maxh=5))
+    rng = np.random.default_rng(20261201)
+    center = np.array([0.3, -0.2, 0.1])
+    x = rng.random((6, 3)) - 0.5
+    d = rng.standard_normal((6, 3))
+    c = rng.standard_normal(6) + 1j * rng.standard_normal(6)
+    p = rng.standard_normal((40, 3))
+    p = center + p / np.linalg.norm(p, axis=1)[:, None] * np.linspace(3, 5, 40)[:, None]
+    pnts = mesh(p[:, 0], p[:, 1], p[:, 2])
+
+    def check(cf, ref):
+        u = np.array(cf(pnts)).reshape(ref.shape)
+        assert np.max(np.abs(u - ref)) / np.max(np.abs(ref)) < 1e-10
+
+    G, dG = _helmholtz_kernel(p, center + x, kappa)
+    S = SingularExpansionCF(order, kappa, tuple(center))
+    for xi, ci in zip(x, c):
+        S.AddCharge(tuple(xi), ci)
+    check(S, G @ c)
+
+    S = SingularExpansionCF(order, kappa, tuple(center))
+    for xi, di, ci in zip(x, d, c):
+        S.AddDipole(tuple(xi), tuple(di), ci)
+    check(S, np.einsum("jik,ik->ji", dG, d) @ c)
+
+    # a current j from sp to ep: dipoles at its num midpoints, the field sum grad G x j (ep-sp)/num
+    sp = rng.random((4, 3)) - 0.5
+    t = rng.standard_normal((4, 3))
+    ep = sp + 0.3 * t / np.linalg.norm(t, axis=1)[:, None]
+    j = rng.standard_normal(4) + 1j * rng.standard_normal(4)
+    num = 7
+    B = BiotSavartCF(order, kappa, tuple(center))
+    for a, b, ji in zip(sp, ep, j):
+        B.AddCurrent(tuple(a), tuple(b), ji, num=num)
+    y = sp[:, None] + ((np.arange(num) + 0.5) / num)[:, None] * (ep - sp)[:, None]
+    _, dG = _helmholtz_kernel(p, center + y.reshape(-1, 3), kappa)
+    q = np.repeat(j[:, None] * (ep - sp) / num, num, axis=0)
+    check(B, np.cross(dG, q[None]).sum(axis=1))
+
+
 def _sphere_mesh(maxh=0.25):
     sphere = Sphere((0, 0, 0), 1)
     return Mesh(OCCGeometry(sphere).GenerateMesh(maxh=maxh)).Curve(1)
