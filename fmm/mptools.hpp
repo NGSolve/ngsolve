@@ -21,14 +21,6 @@ namespace ngsfmm
   template<int N, typename T>
   constexpr int VecLength<Vec<N, T>> = N;  // Specialization: Vec<N,T> has length N
 
-  // entry types of the P2MMoments path
-  template<typename T>
-  constexpr bool IsP2MEntry = std::is_same_v<T, Complex> || std::is_same_v<T, Complex32>;
-  template<int N>
-  constexpr bool IsP2MEntry<Vec<N, Complex>> = true;
-  template<int N>
-  constexpr bool IsP2MEntry<Vec<N, Complex32>> = true;
-
 
   constexpr int FMM_SW = 4;
   constexpr int FMM_DYNAMIC_BATCH_LANES = 48;
@@ -444,23 +436,12 @@ namespace ngsfmm
   };
 
 
-  // SphericalHarmonics::DirectionalDiffAdd for FMM_SW, TSCAL = Complex or Complex32
-  template <typename TSCAL>
-  NGS_DLL_HEADER void DirectionalDiffAdd (int order, Vec<3,SIMD<double,FMM_SW>> d,
-                                          FlatVector<SIMD<TSCAL,FMM_SW>> coefs, FlatVector<SIMD<TSCAL,FMM_SW>> res,
-                                          typename SphericalHarmonics<TSCAL>::real_type scale,
-                                          typename SphericalHarmonics<TSCAL>::real_type invscale);
-
-  // the factors of the spherical harmonics shapes for FMM_SW directions x:
-  // shape(n,m) = exp_imphi(m) legfunc(n,m), shape(n,-m) = conj(shape(n,m)), 0 <= m <= n <= order
-  template <typename T>
-  NGS_DLL_HEADER void CalcSHFactors (int order, Vec<3,SIMD<double,FMM_SW>> x,
-                                     FlatMatrix<SIMD<double,FMM_SW>> legfunc,
-                                     FlatVector<SIMD<std::complex<T>,FMM_SW>> exp_imphi);
-
   // P2M, TR = double or float, kappa TK = double or Complex: mom(k) += singular coefficients of the charges
   // w(:,k) at the batches x (relative to the center), i.e. their moments with the regular basis
   constexpr int P2M_MAXORDER = 1024;
+  // a leaf of higher order gets its coefficients up to P2M_MAXORDER; those above are below rounding
+  // (fp64) if its r|kappa| <= P2M_MAXKR
+  constexpr double P2M_MAXKR = 500;
   // bound of the accumulators of a group of weights in P2MMoments, at least 4 weights
   constexpr size_t P2M_ACCBYTES = size_t(1) << 19;
   template <typename TR, typename TK>
@@ -633,120 +614,6 @@ namespace ngsfmm
     Vec<3,entry_type> EvalGradient (Vec<3> x) const;
 
     void AddCharge (Vec<3> x, entry_type c);
-
-    // FMM_SW sources at once: x relative to the center, c, c2 = MakeSimd of FMM_SW entries, added lane by lane
-    // to acc (of the type of the entries), AddLaneSums adds acc to the coefficients.
-    template <typename TSIMD_ENTRY, typename TACC>
-    void AddCharges (Vec<3,SIMD<double,FMM_SW>> x, TSIMD_ENTRY c, FlatVector<TACC> acc, LocalHeap & lh)
-    {
-      AddSIMDSources<true,false> (x, c, Vec<3,SIMD<double,FMM_SW>>(0.0), c, acc, lh);
-    }
-
-    template <typename TSIMD_ENTRY, typename TACC>
-    void AddDipoles (Vec<3,SIMD<double,FMM_SW>> x, Vec<3,SIMD<double,FMM_SW>> d, TSIMD_ENTRY c, FlatVector<TACC> acc,
-                     LocalHeap & lh)
-    {
-      AddSIMDSources<false,true> (x, c, d, c, acc, lh);
-    }
-
-    template <typename TSIMD_ENTRY, typename TACC>
-    void AddChargeDipoles (Vec<3,SIMD<double,FMM_SW>> x, TSIMD_ENTRY c, Vec<3,SIMD<double,FMM_SW>> d, TSIMD_ENTRY c2,
-                           FlatVector<TACC> acc, LocalHeap & lh)
-    {
-      AddSIMDSources<true,true> (x, c, d, c2, acc, lh);
-    }
-
-    template <bool CHARGE, bool DIPOLE, typename TSIMD_ENTRY, typename TACC>
-    void AddSIMDSources (Vec<3,SIMD<double,FMM_SW>> x, TSIMD_ENTRY c, Vec<3,SIMD<double,FMM_SW>> d, TSIMD_ENTRY c2,
-                         FlatVector<TACC> acc, LocalHeap & lh)
-    {
-      static_assert(std::is_same_v<RADIAL,Singular>, "AddSIMDSources: singular MP");
-      using TR = SIMD<double,FMM_SW>;
-      using TCE = SIMD<complex_type,FMM_SW>;
-      using radial_scal = std::conditional_t<IsComplex<T_Kappa>(),complex_type,real_type>;
-      using radial_type = SIMD<radial_scal,FMM_SW>;
-      int order = sh.Order();
-      HeapReset hr(lh);
-      FlatVector<radial_type> radial(order+1, lh);
-      FlatMatrix<TR> legfunc(order+1, order+1, lh);
-      FlatVector<TCE> exp_imphi(order+1, lh);
-      besseljs3d<radial_type>(order, radial_type(radial_scal(kappa))*RoundSIMD<real_type>(L2Norm(x)), Scale(), radial);
-      CalcSHFactors (order, x, legfunc, exp_imphi);
-
-      auto leg = [&] (int n, int m) { return RoundSIMD<real_type>(legfunc(n,m)); };
-      TCE ikappa = complex_type(kappa) * complex_type(0,1);
-
-      if constexpr (!DIPOLE)
-        {
-          // acc(n,m) += conj(shape(n,m)) i kappa radial(n) c, without storing the shapes
-          for (int n = 0; n <= order; n++)
-            {
-              size_t base = n*(n+1);
-              TSIMD_ENTRY radc = ikappa * radial(n) * c;
-              acc(base) += exp_imphi(0) * leg(n,0) * radc;
-              for (ptrdiff_t m = 1; m <= n; m++)
-                {
-                  TCE shape = exp_imphi(m) * leg(n,m);
-                  acc(base-m) += shape * radc;
-                  acc(base+m) += Conj(shape) * radc;
-                }
-            }
-        }
-      else
-        {
-          // the expansions of unit charges and their derivatives in direction d
-          FlatVector<TCE> shapes(sqr(order+1), lh);
-          FlatVector<TCE> dshapes(sqr(order+1), lh);
-          for (int n = 0; n <= order; n++)
-            {
-              size_t base = n*(n+1);
-              TCE radn = ikappa * radial(n);
-              shapes(base) = exp_imphi(0) * leg(n,0) * radn;
-              for (ptrdiff_t m = 1; m <= n; m++)
-                {
-                  TCE shape = exp_imphi(m) * leg(n,m);
-                  shapes(base-m) = shape * radn;
-                  shapes(base+m) = Conj(shape) * radn;
-                }
-            }
-
-          dshapes = TCE(0.0);
-          TCE kc;
-          if constexpr (std::is_same_v<real_type,float>)
-            {
-              // kappa^2 split as in the fp32 AddDipole
-              double k = abs(kappa), s = Scale();
-              kc = TCE(complex_type(kappa/k));
-              DirectionalDiffAdd (order, d, shapes, dshapes, real_type(k*s), real_type(k/s));
-            }
-          else
-            {
-              kc = TCE(complex_type(kappa));
-              DirectionalDiffAdd (order, d, shapes, dshapes, Scale(), 1.0/Scale());
-            }
-
-          TSIMD_ENTRY cd = kc * c2;
-          for (size_t j = 0; j < acc.Size(); j++)
-            {
-              if constexpr (CHARGE) acc(j) += shapes(j) * c;
-              acc(j) += dshapes(j) * cd;
-            }
-        }
-    }
-
-    template <typename TACC>
-    void AddLaneSums (FlatVector<TACC> acc)
-    {
-      for (size_t j = 0; j < acc.Size(); j++)
-        {
-          auto sum = HSum(acc(j));
-          if constexpr (std::is_same_v<entry_type,complex_type>)
-            sh.Coefs()(j) += complex_type(sum);
-          else
-            for (int k = 0; k < VecLength<entry_type>; k++)
-              sh.Coefs()(j)(k) += complex_type(sum(k));
-        }
-    }
 
     void AddDipole (Vec<3> x, Vec<3> dir, entry_type c);
     void AddChargeDipole (Vec<3> x, entry_type c, Vec<3> dir, entry_type c2)
@@ -1719,11 +1586,8 @@ namespace ngsfmm
       CollectTreeStatistics(const_cast<Node&>(root), stats);
     }
 
-    static constexpr bool fast_p2m = (std::is_same_v<T_Kappa,double> || std::is_same_v<T_Kappa,Complex>)
-                                     && IsP2MEntry<entry_type>;
-
     // P2M of the node's charges, dipoles and charge-dipoles via P2MMoments, the derivatives once per node
-    static void FastP2M (Node & node) requires fast_p2m
+    static void FastP2M (Node & node)
     {
       using TSR = SIMD<double,FMM_SW>;
       using TSRT = SIMD<real_type,FMM_SW>;
@@ -1735,13 +1599,18 @@ namespace ngsfmm
         else return c(k);
       };
 
-      int order = node.mp.Order();
+      int order = min(node.mp.Order(), P2M_MAXORDER);
       T_Kappa kappa = node.mp.Kappa();
       double scale = node.mp.Scale();
       size_t nc = sqr(order+1), T = (order+1)*(order+2)/2;
       size_t nch = node.simd_charges.Size(), ndi = node.simd_dipoles.Size(), ncd = node.simd_chargedipoles.Size();
       bool dip = ndi+ncd > 0;
       size_t nb = max({nch, ndi, ncd});
+      if (nb && node.mp.Order() > P2M_MAXORDER && node.r*abs(kappa) > P2M_MAXKR)
+        throw Exception("P2M: leaf of order " + ToString(node.mp.Order()) + " with r|kappa| = "
+                        + ToString(node.r*abs(kappa)) + ", the P2M stops at order " + ToString(P2M_MAXORDER)
+                        + ", which needs r|kappa| <= " + ToString(P2M_MAXKR)
+                        + "; use a smaller split_kr or a larger maxlevel");
       // P2MMoments of up to 4K weights: 4 T accumulators per weight (bounded by P2M_ACCBYTES, at least 16 T),
       // scratch of 2 batches (2*4K+rw)(order+1), rw = 2 for a complex radial; the last order+2: the exponents
       // of besseljs3d
@@ -1855,31 +1724,7 @@ namespace ngsfmm
               auto node = nodes_to_process[i];
               node->device_p2m = FMMDeviceGlue<SingularMLExpansion>::P2MOnDevice(*this, *node);
               if (node->device_p2m) return;
-              bool done = false;
-              if constexpr (fast_p2m)
-                if (node->mp.Order() <= P2M_MAXORDER)
-                  {
-                    FastP2M (*node);
-                    done = true;
-                  }
-              if (!done)
-              {
-                using simd_acc_type = typename Node::simd_entry_type;
-                size_t ncoefs = node->mp.SH().Coefs().Size(), order = node->mp.Order();
-                // acc and the scratch of one source block: legfunc, unit expansions and derivatives, O(order) factors
-                TempHeap lh(ncoefs * (sizeof(simd_acc_type) + sizeof(SIMD<double,FMM_SW>)
-                            + 2*sizeof(typename Node::simd_complex_type))
-                            + (order+2) * 4*sizeof(SIMD<Complex,FMM_SW>));
-                FlatVector<simd_acc_type> acc(ncoefs, lh);
-                acc = simd_acc_type{0.0};
-                for (auto [x,c]: node->simd_charges)
-                  node->mp.AddCharges(x-node->center, c, acc, lh);
-                for (auto [x,d,c]: node->simd_dipoles)
-                  node->mp.AddDipoles(x-node->center, d, c, acc, lh);
-                for (auto [x,c,d,c2]: node->simd_chargedipoles)
-                  node->mp.AddChargeDipoles(x-node->center, c, d, c2, acc, lh);
-                node->mp.AddLaneSums(acc);
-              }
+              FastP2M (*node);
               for (auto [sp,ep,j,num]: node->currents)
                 node->mp.AddCurrent(sp-node->center, ep-node->center, j, num);
             }, TasksPerThread(10));

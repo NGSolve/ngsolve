@@ -132,6 +132,18 @@ def test_far_field_p2m(kernel, kappa, source, fp32):
     check(op @ q, ref.real if kernel == "laplace" else ref, 1e-5 if fp32 else 1e-6)
 
 
+def test_leaf_order_above_p2m_maxorder():
+    # a leaf of order 1030: the P2M stops at order 1024, and throws if r|kappa| > 500
+    r = np.random.default_rng(20261130)
+    src, tgt = r.random((10, 3)), r.random((20, 3)) + [0.3, 0, 0]
+    q = r.standard_normal(10) + 1j * r.standard_normal(10)
+    kw = dict(kernel="helmholtz", fmm_minorder=1030, fmm_order_factor=0, fmm_maxdirect=100, fmm_split_kr=1e9,
+              device="none")
+    check(FMM(src, tgt, kappa=3.0, **kw) @ q, direct(tgt, src, q, 3.0))
+    with pytest.raises(Exception, match="P2M: leaf of order 1030"):
+        FMM(src, tgt, kappa=600.0, **kw) @ q
+
+
 def test_basematrix():
     op = FMM(SRC, TGT, target="gradient", **FMM_ARGS)
     assert op.shape == (3 * M, N)
