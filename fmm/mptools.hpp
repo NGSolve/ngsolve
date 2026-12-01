@@ -1586,7 +1586,7 @@ namespace ngsfmm
       CollectTreeStatistics(const_cast<Node&>(root), stats);
     }
 
-    // P2M of the node's charges, dipoles and charge-dipoles via P2MMoments, the derivatives once per node
+    // P2M of the node's charges, dipoles, charge-dipoles and currents via P2MMoments, the derivatives once per node
     static void FastP2M (Node & node)
     {
       using TSR = SIMD<double,FMM_SW>;
@@ -1603,7 +1603,13 @@ namespace ngsfmm
       T_Kappa kappa = node.mp.Kappa();
       double scale = node.mp.Scale();
       size_t nc = sqr(order+1), T = (order+1)*(order+2)/2;
-      size_t nch = node.simd_charges.Size(), ndi = node.simd_dipoles.Size(), ncd = node.simd_chargedipoles.Size();
+      // a current j from sp to ep: at each of its num midpoints the dipoles Cross(ep-sp, e_k) of strength j/num e_k
+      size_t ncur = 0;
+      if constexpr (std::is_same_v<entry_type,Vec<3,complex_type>>)
+        for (auto & cur : node.currents)
+          ncur += 3*size_t(max(get<3>(cur), 0));
+      size_t nsd = node.simd_dipoles.Size();
+      size_t nch = node.simd_charges.Size(), ndi = nsd + (ncur+FMM_SW-1)/FMM_SW, ncd = node.simd_chargedipoles.Size();
       bool dip = ndi+ncd > 0;
       size_t nb = max({nch, ndi, ncd});
       if (nb && node.mp.Order() > P2M_MAXORDER && node.r*abs(kappa) > P2M_MAXKR)
@@ -1650,11 +1656,38 @@ namespace ngsfmm
         }
       if (ndi)
         {
-          for (size_t b = 0; b < ndi; b++)
+          for (size_t b = 0; b < nsd; b++)
             {
               auto & [xb,d,c] = node.simd_dipoles[b];
               x[b] = xb-node.center;
               dipweights(b, 0, c, d);
+            }
+          if constexpr (std::is_same_v<entry_type,Vec<3,complex_type>>)
+            {
+              std::array<tuple<Vec<3>,Vec<3>,entry_type>, FMM_SW> di;
+              size_t b = nsd, l = 0;
+              auto pack = [&]()
+              {
+                for ( ; l < FMM_SW; l++) di[l] = tuple(get<0>(di[0]), get<1>(di[0]), entry_type{0.0});
+                auto [xb,d,c] = MakeSimd(di);
+                x[b] = xb-node.center;
+                dipweights(b++, 0, c, d);
+                l = 0;
+              };
+              for (auto [sp,ep,j,num] : node.currents)
+                {
+                  Vec<3> tau = ep-sp;
+                  Vec<3> tau_num = 1.0/num * tau;
+                  for (int i = 0; i < num; i++)
+                    for (int k = 0; k < 3; k++)
+                      {
+                        Vec<3> ek{0.0}; ek(k) = 1;
+                        entry_type c{0.0}; c(k) = j/real_type(num);
+                        di[l++] = tuple(sp+(i+0.5)*tau_num, Cross(tau, ek), c);
+                        if (l == FMM_SW) pack();
+                      }
+                }
+              if (l) pack();
             }
           P2MMoments<real_type> (order, kappa, scale, x.Range(0,ndi), w.Rows(0,ndi).Cols(0,3*K), mom.Rows(K,4*K), lh);
         }
@@ -1725,8 +1758,6 @@ namespace ngsfmm
               node->device_p2m = FMMDeviceGlue<SingularMLExpansion>::P2MOnDevice(*this, *node);
               if (node->device_p2m) return;
               FastP2M (*node);
-              for (auto [sp,ep,j,num]: node->currents)
-                node->mp.AddCurrent(sp-node->center, ep-node->center, j, num);
             }, TasksPerThread(10));
           }
 

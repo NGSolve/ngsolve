@@ -209,6 +209,32 @@ def test_singular_expansion():
     check(mp.Evaluate(x), direct(x, src, Q, 3.0))
 
 
+@pytest.mark.parametrize("kappa", [1e-16, 3.0])
+def test_currents(kappa):
+    # leaves of up to 3 pieces of the segments (cut at the box planes, num midpoints each); the far targets read only
+    # the root expansion, the near ones also leaf expansions
+    r = np.random.default_rng(20261201)
+    sp = 1.6 * r.random((40, 3)) - 0.8
+    d = r.standard_normal((40, 3))
+    ep = sp + 0.1 * d / np.linalg.norm(d, axis=1)[:, None]
+    j = r.standard_normal(40) + 1j * r.standard_normal(40)
+    x = r.standard_normal((200, 3))
+    x *= np.concatenate([np.full(100, 8.0), np.linspace(1.2, 2.9, 100)])[:, None] / np.linalg.norm(x, axis=1)[:, None]
+    mp = fmm.SingularMLExpansion3((0, 0, 0), 1.0, kappa)
+    for a, b, c in zip(sp, ep, j):
+        mp.AddCurrent(tuple(a), tuple(b), c, num=101)
+    u0 = mp.Evaluate(x)  # before Calc: the direct sum over the same midpoints
+    mp.Calc()
+    u = mp.Evaluate(x)
+    check(u[:100], u0[:100], 1e-10)
+    check(u[100:], u0[100:], 1e-6)
+    # far from the segments, the midpoint rule is within 2e-7 of the integral (Gauss-Legendre)
+    t, w = np.polynomial.legendre.leggauss(20)
+    y = sp[:, None] + (t[:, None] + 1) / 2 * (ep - sp)[:, None]
+    q = j[:, None, None] * w[:, None] / 2 * (ep - sp)[:, None]
+    check(u[:100], direct(x[:100], y.reshape(-1, 3), q.reshape(-1, 3), kappa, curl=True))
+
+
 def test_module_layout():
     assert bem.SingularMLExpansion is fmm.SingularMLExpansion
     assert not hasattr(bem, "FMM")
