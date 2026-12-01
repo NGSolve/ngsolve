@@ -348,12 +348,6 @@ namespace ngsfmm
       real_type sgn = (m >= 0) ? 1 : -1;
       return sgn/2 * sqrt((n-m)*(n+m+1));
     }
-    
-    // Nail A. Gumerov and Ramani Duraiswami book, formula (2.2.12)
-    // add directional derivative divided by kappa to res, both multipoles need same scaling
-    void DirectionalDiffAdd (Vec<3> d, SphericalHarmonics<entry_type> & res, real_type scale = 1) const;
-    // the same with the factors of the degree n+1 -> n terms (scale) and of the n -> n+1 terms (invscale) given
-    void DirectionalDiffAdd (Vec<3> d, SphericalHarmonics<entry_type> & res, real_type scale, real_type invscale) const;
 
   };
 
@@ -613,18 +607,7 @@ namespace ngsfmm
     entry_type EvalDirectionalDerivative (Vec<3> x, Vec<3> d) const;
     Vec<3,entry_type> EvalGradient (Vec<3> x) const;
 
-    void AddCharge (Vec<3> x, entry_type c);
-
-    void AddDipole (Vec<3> x, Vec<3> dir, entry_type c);
-    void AddChargeDipole (Vec<3> x, entry_type c, Vec<3> dir, entry_type c2)
-    {
-      // TODO: add them at once
-      AddCharge (x, c);
-      AddDipole (x, dir, c2);
-    }
-    
     void AddPlaneWave (Vec<3> d, entry_type c);    
-    void AddCurrent (Vec<3> ap, Vec<3> ep, complex_type j, int num=100);
     
 
     void ChangeRTypTo (double new_rtyp)
@@ -1589,6 +1572,16 @@ namespace ngsfmm
     // P2M of the node's charges, dipoles, charge-dipoles and currents via P2MMoments, the derivatives once per node
     static void FastP2M (Node & node)
     {
+      FastP2M (node.mp, node.center, node.simd_charges, node.simd_dipoles, node.simd_chargedipoles, node.currents);
+    }
+
+    // the same for any expansion mp around center
+    static void FastP2M (SphericalExpansion<Singular,entry_type,T_Kappa> & mp, Vec<3> center,
+                         FlatArray<typename decltype(Node::simd_charges)::value_type> simd_charges,
+                         FlatArray<typename decltype(Node::simd_dipoles)::value_type> simd_dipoles,
+                         FlatArray<typename decltype(Node::simd_chargedipoles)::value_type> simd_chargedipoles,
+                         FlatArray<tuple<Vec<3>,Vec<3>,complex_type,int>> currents)
+    {
       using TSR = SIMD<double,FMM_SW>;
       using TSRT = SIMD<real_type,FMM_SW>;
       using TSC = SIMD<complex_type,FMM_SW>;
@@ -1599,22 +1592,22 @@ namespace ngsfmm
         else return c(k);
       };
 
-      int order = min(node.mp.Order(), P2M_MAXORDER);
-      T_Kappa kappa = node.mp.Kappa();
-      double scale = node.mp.Scale();
+      int order = min(mp.Order(), P2M_MAXORDER);
+      T_Kappa kappa = mp.Kappa();
+      double scale = mp.Scale();
       size_t nc = sqr(order+1), T = (order+1)*(order+2)/2;
       // a current j from sp to ep: at each of its num midpoints the dipoles Cross(ep-sp, e_k) of strength j/num e_k
       size_t ncur = 0;
       if constexpr (std::is_same_v<entry_type,Vec<3,complex_type>>)
-        for (auto & cur : node.currents)
+        for (auto & cur : currents)
           ncur += 3*size_t(max(get<3>(cur), 0));
-      size_t nsd = node.simd_dipoles.Size();
-      size_t nch = node.simd_charges.Size(), ndi = nsd + (ncur+FMM_SW-1)/FMM_SW, ncd = node.simd_chargedipoles.Size();
+      size_t nsd = simd_dipoles.Size();
+      size_t nch = simd_charges.Size(), ndi = nsd + (ncur+FMM_SW-1)/FMM_SW, ncd = simd_chargedipoles.Size();
       bool dip = ndi+ncd > 0;
       size_t nb = max({nch, ndi, ncd});
-      if (nb && node.mp.Order() > P2M_MAXORDER && node.r*abs(kappa) > P2M_MAXKR)
-        throw Exception("P2M: leaf of order " + ToString(node.mp.Order()) + " with r|kappa| = "
-                        + ToString(node.r*abs(kappa)) + ", the P2M stops at order " + ToString(P2M_MAXORDER)
+      if (nb && mp.Order() > P2M_MAXORDER && mp.RTyp()*abs(kappa) > P2M_MAXKR)
+        throw Exception("P2M: leaf of order " + ToString(mp.Order()) + " with r|kappa| = "
+                        + ToString(mp.RTyp()*abs(kappa)) + ", the P2M stops at order " + ToString(P2M_MAXORDER)
                         + ", which needs r|kappa| <= " + ToString(P2M_MAXKR)
                         + "; use a smaller split_kr or a larger maxlevel");
       // P2MMoments of up to 4K weights: 4 T accumulators per weight (bounded by P2M_ACCBYTES, at least 16 T),
@@ -1648,8 +1641,8 @@ namespace ngsfmm
         {
           for (size_t b = 0; b < nch; b++)
             {
-              auto & [xb,c] = node.simd_charges[b];
-              x[b] = xb-node.center;
+              auto & [xb,c] = simd_charges[b];
+              x[b] = xb-center;
               for (int k = 0; k < K; k++) w(b,k) = comp(c,k);
             }
           P2MMoments<real_type> (order, kappa, scale, x.Range(0,nch), w.Rows(0,nch).Cols(0,K), mom.Rows(0,K), lh);
@@ -1658,8 +1651,8 @@ namespace ngsfmm
         {
           for (size_t b = 0; b < nsd; b++)
             {
-              auto & [xb,d,c] = node.simd_dipoles[b];
-              x[b] = xb-node.center;
+              auto & [xb,d,c] = simd_dipoles[b];
+              x[b] = xb-center;
               dipweights(b, 0, c, d);
             }
           if constexpr (std::is_same_v<entry_type,Vec<3,complex_type>>)
@@ -1670,11 +1663,11 @@ namespace ngsfmm
               {
                 for ( ; l < FMM_SW; l++) di[l] = tuple(get<0>(di[0]), get<1>(di[0]), entry_type{0.0});
                 auto [xb,d,c] = MakeSimd(di);
-                x[b] = xb-node.center;
+                x[b] = xb-center;
                 dipweights(b++, 0, c, d);
                 l = 0;
               };
-              for (auto [sp,ep,j,num] : node.currents)
+              for (auto [sp,ep,j,num] : currents)
                 {
                   Vec<3> tau = ep-sp;
                   Vec<3> tau_num = 1.0/num * tau;
@@ -1695,8 +1688,8 @@ namespace ngsfmm
         {
           for (size_t b = 0; b < ncd; b++)
             {
-              auto & [xb,c,d,c2] = node.simd_chargedipoles[b];
-              x[b] = xb-node.center;
+              auto & [xb,c,d,c2] = simd_chargedipoles[b];
+              x[b] = xb-center;
               for (int k = 0; k < K; k++) w(b,k) = comp(c,k);
               dipweights(b, K, c2, d);
             }
@@ -1710,13 +1703,41 @@ namespace ngsfmm
                                       mom.Rows(0,K));
         }
 
-      auto coefs = node.mp.SH().Coefs();
+      auto coefs = mp.SH().Coefs();
       for (size_t j = 0; j < nc; j++)
         if constexpr (std::is_same_v<entry_type,complex_type>)
           coefs(j) += mom(0,j);
         else
           for (int k = 0; k < K; k++)
             coefs(j)(k) += mom(k,j);
+    }
+
+    // a single source into mp, x relative to its center: one SIMD batch, the other lanes padded with zero weights
+    // as in CalcMP
+    static void P2MCharge (SphericalExpansion<Singular,entry_type,T_Kappa> & mp, Vec<3> x, entry_type c)
+    {
+      std::array<tuple<Vec<3>,entry_type>, FMM_SW> ca;
+      ca.fill(tuple(x, entry_type{0.0}));
+      get<1>(ca[0]) = c;
+      auto s = MakeSimd(ca);
+      FastP2M (mp, Vec<3>(0.0), FlatArray<decltype(s)>(1, &s), {}, {}, {});
+    }
+
+    static void P2MDipole (SphericalExpansion<Singular,entry_type,T_Kappa> & mp, Vec<3> x, Vec<3> d, entry_type c)
+    {
+      std::array<tuple<Vec<3>,Vec<3>,entry_type>, FMM_SW> di;
+      di.fill(tuple(x, d, entry_type{0.0}));
+      get<2>(di[0]) = c;
+      auto s = MakeSimd(di);
+      FastP2M (mp, Vec<3>(0.0), {}, FlatArray<decltype(s)>(1, &s), {}, {});
+    }
+
+    static void P2MCurrent (SphericalExpansion<Singular,entry_type,T_Kappa> & mp, Vec<3> sp, Vec<3> ep, complex_type j,
+                            int num)
+      requires std::is_same_v<entry_type,Vec<3,complex_type>>
+    {
+      tuple<Vec<3>,Vec<3>,complex_type,int> cur(sp, ep, j, num);
+      FastP2M (mp, Vec<3>(0.0), {}, {}, {}, FlatArray<decltype(cur)>(1, &cur));
     }
 
     void CalcMP() override

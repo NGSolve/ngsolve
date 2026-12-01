@@ -472,7 +472,8 @@ namespace ngsfmm
                         SliceMatrix<std::complex<TR>> mm, SliceMatrix<std::complex<TR>> mz,
                         SliceMatrix<std::complex<TR>> res)
   {
-    // kappa * DirectionalDiffAdd, the direction split into the components of mp, mm, mz;
+    // the directional derivative (Gumerov and Duraiswami, formula (2.2.12)), the direction split into the components
+    // of mp, mm, mz;
     // the factors once per (n,m) for all rows, K = 1 as a constant
     using SH = SphericalHarmonics<std::complex<TR>>;
     auto finish = [order, kappa, scale, mp, mm, mz, res] (auto K)
@@ -506,44 +507,7 @@ namespace ngsfmm
   template void P2MDipoleFinish<float> (int, double, double, SliceMatrix<Complex32>, SliceMatrix<Complex32>,
                                         SliceMatrix<Complex32>, SliceMatrix<Complex32>);
 
-  
-  
 
-  // Nail A. Gumerov and Ramani Duraiswami book, formula (2.2.12)
-  // add directional derivative divided by kappa to res, both multipoles need same scaling
-  template <typename entry_type>  
-  void SphericalHarmonics<entry_type> ::
-  DirectionalDiffAdd (Vec<3> d, SphericalHarmonics<entry_type> & res, real_type scale) const
-  {
-    DirectionalDiffAdd (d, res, scale, real_type(1.0/scale));
-  }
-
-  template <typename entry_type>
-  void SphericalHarmonics<entry_type> ::
-  DirectionalDiffAdd (Vec<3> d, SphericalHarmonics<entry_type> & res, real_type scale, real_type invscale) const
-  {
-    // static Timer t("mptool Directional Diff Add"); RegionTimer rg(t);
-    
-    real_type fx = d(0);
-    real_type fy = d(1);
-    real_type fz = d(2);
-      
-    for (int n = 0; n < order; n++)
-      for (int m = -n; m <= n; m++)
-        {
-          real_type amn = CalcAmn(m,n);
-          real_type bmn1 = CalcBmn(-m-1, n+1);
-          real_type bmn2 = CalcBmn(m-1,n+1);
-            
-          res.Coef(n+1, m-1) += invscale * complex_type(0.5*fx,0.5*fy)*bmn2 * Coef(n,m);
-          res.Coef(n+1, m  ) -= invscale * fz*amn * Coef(n,m);                
-          res.Coef(n+1, m+1) += invscale * complex_type(0.5*fx,-0.5*fy)*bmn1 * Coef(n,m);
-            
-          res.Coef(n, m) += scale * complex_type(-0.5*fx,0.5*fy)*bmn2 * Coef(n+1,m-1);
-          res.Coef(n, m) += scale * fz*amn * Coef(n+1,m);
-          res.Coef(n, m) += scale * complex_type(-0.5*fx,-0.5*fy)*bmn1 * Coef(n+1,m+1);
-        }
-  }
 
 
   template <typename entry_type>
@@ -1288,7 +1252,7 @@ namespace ngsfmm
   template <typename RADIAL, typename entry_type, typename T_Kappa>
   Vec<3,entry_type> SphericalExpansion<RADIAL,entry_type,T_Kappa> :: EvalGradient (Vec<3> x) const
   {
-    // kappa sum_nm a_nm grad B_nm(x), basis B = radial * Y; grad B_nm by the recursion of DirectionalDiffAdd, transposed:
+    // kappa sum_nm a_nm grad B_nm(x), basis B = radial * Y; grad B_nm by the recursion of P2MDipoleFinish, transposed:
     // d/dd = kappa ((dx+i dy)/2 Sp + (dx-i dy)/2 Sm + dz Sz)
     using SH = SphericalHarmonics<entry_type>;
     Vec<3,entry_type> grad(entry_type{0.0});
@@ -1326,65 +1290,6 @@ namespace ngsfmm
 
 
   template <typename RADIAL, typename entry_type, typename T_Kappa>
-  void SphericalExpansion<RADIAL,entry_type,T_Kappa> :: AddCharge (Vec<3> x, entry_type c)
-  {
-    // static Timer t("mptool AddCharge"); RegionTimer reg(t);
-    
-    if constexpr (!std::is_same<RADIAL,Singular>())
-      throw Exception("AddCharge assumes singular MP");
-    
-    using radial_type = std::conditional_t<IsComplex<T_Kappa>(),complex_type,real_type>;
-    auto & lh = TLHeap();
-    HeapReset hr(lh);
-    FlatVector<radial_type> radial(sh.Order()+1, lh);
-    FlatVector<complex_type> sh_shapes(sqr (sh.Order()+1), lh);
-    
-    // SphericalBessel(sh.Order(), kappa*L2Norm(x), Scale(), radial);
-    besseljs3d<radial_type>(sh.Order(), radial_type(kappa)*real_type(L2Norm(x)), Scale(), radial);
-    sh.Calc(x, sh_shapes);
-
-    for (int i = 0; i <= sh.Order(); i++)
-      {
-        entry_type radc = complex_type(kappa)*radial(i) * complex_type(0,1) * c;
-        for (auto j : IntRange(sqr(i), sqr(i+1)))
-          sh.Coefs()(j) += Conj(sh_shapes(j)) * radc;
-      }
-  }
-
-  template <typename RADIAL, typename entry_type, typename T_Kappa>
-  void SphericalExpansion<RADIAL, entry_type, T_Kappa> :: AddDipole (Vec<3> x, Vec<3> d, entry_type c)
-  {
-    // static Timer t("mptool AddDipole"); RegionTimer rg(t);      
-    /*
-      double eps = 1e-4;
-      AddCharge(x+eps*d, -c/(2*eps));
-      AddCharge(x-eps*d, c/(2*eps));
-      return;
-    */
-      
-    if constexpr (!std::is_same<RADIAL,Singular>())
-      throw Exception("AddDipole assumes singular MP");
-
-    auto & lh = TLHeap();
-    HeapReset hr(lh);
-    SphericalExpansion<Singular, entry_type, T_Kappa> tmp(Order(), kappa, RTyp(), lh);
-    if constexpr (std::is_same_v<real_type,float>)
-      {
-        // kappa^2 c underflows in float for Laplace (kappa = 1e-16): only the phase of the second kappa here,
-        // |kappa| in the derivative's factors
-        double k = abs(kappa), s = Scale();
-        tmp.AddCharge(x, complex_type(kappa/k)*c);
-        tmp.SH().DirectionalDiffAdd (d, this->SH(), real_type(k*s), real_type(k/s));
-      }
-    else
-      {
-        tmp.AddCharge(x, complex_type(kappa)*c);
-        tmp.SH().DirectionalDiffAdd (d, this->SH(), Scale());
-      }
-  }
-
-
-  template <typename RADIAL, typename entry_type, typename T_Kappa>
   void SphericalExpansion<RADIAL, entry_type, T_Kappa> :: AddPlaneWave (Vec<3> d, entry_type c)
   {
     if constexpr (!std::is_same<RADIAL,Regular>())
@@ -1404,31 +1309,6 @@ namespace ngsfmm
     tmp.SH().RotateY(-theta);
     tmp.SH().RotateZ(-phi);
     this->SH().Coefs() += tmp.SH().Coefs();
-  }
-
-
-  
-  
-  template <typename RADIAL, typename entry_type, typename T_Kappa>
-  void SphericalExpansion<RADIAL, entry_type, T_Kappa> :: AddCurrent (Vec<3> sp, Vec<3> ep, complex_type j, int num)
-  {
-    if constexpr (!std::is_same<RADIAL,Singular>() || !std::is_same<entry_type, Vec<3,complex_type>>())
-      throw Exception("AddCurrent needs a singular vectorial MP");
-
-    Vec<3> tau = ep-sp;
-    Vec<3> tau_num = 1.0/num *  tau;
-    for (int i = 0; i < num; i++)
-      {
-        for (int k = 0; k < 3; k++)
-          {
-            Vec<3> ek{0.0}; ek(k) = 1;
-            Vec<3> cp = Cross(tau, ek);
-            Vec<3,complex_type> source{0.0};
-            source(k) = j/real_type(num);
-            if constexpr (std::is_same<entry_type, Vec<3,complex_type>>())
-              AddDipole (sp+(i+0.5)*tau_num, cp, source);
-          }
-      }
   }
 
 

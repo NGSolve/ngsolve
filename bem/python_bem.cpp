@@ -233,8 +233,8 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
   py::class_<SphericalExpansionCF<Singular>, shared_ptr<SphericalExpansionCF<Singular>>, CoefficientFunction> (m, "SingularExpansionCF")
     .def(py::init<int,double,Vec<3>,double>(), py::arg("order"), py::arg("kappa"),  py::arg("center"), py::arg("rad")=1.0)
     .def_property_readonly("sh", [](SphericalExpansionCF<Singular>& self) -> SphericalHarmonics<Complex>& { return self.SH(); })
-    .def("AddCharge", [](SphericalExpansionCF<Singular>& self, Vec<3> x, Complex c) { self.MP().AddCharge(x, c); })
-    .def("AddDipole", [](SphericalExpansionCF<Singular>& self, Vec<3> x, Vec<3> d, Complex c) { self.MP().AddDipole(x, d, c); })
+    .def("AddCharge", [](SphericalExpansionCF<Singular>& self, Vec<3> x, Complex c) { SingularMLExpansion<Complex>::P2MCharge(self.MP(), x, c); })
+    .def("AddDipole", [](SphericalExpansionCF<Singular>& self, Vec<3> x, Vec<3> d, Complex c) { SingularMLExpansion<Complex>::P2MDipole(self.MP(), x, d, c); })
     .def("AddPlaneWave", [](SphericalExpansionCF<Singular>& self, Vec<3> d, Complex c) { self.MP().AddPlaneWave(d, c); })    
     .def("ShiftZ", [](SphericalExpansionCF<Singular>& self, double z, SphericalExpansionCF<Regular> & target) { self.ShiftZ(z, target.MP()); })
     .def("ShiftZ", [](SphericalExpansionCF<Singular>& self, double z, SphericalExpansionCF<Singular> & target) { self.ShiftZ(z, target.MP()); })        
@@ -248,7 +248,7 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
   py::class_<SphericalExpansionCF<Singular,Vec<3,Complex>>, shared_ptr<SphericalExpansionCF<Singular,Vec<3,Complex>>>, CoefficientFunction> (m, "BiotSavartCF")
     .def(py::init<int,double,Vec<3>,double>(), py::arg("order"), py::arg("kappa"),  py::arg("center"), py::arg("rad")=1.0)
     .def("AddCurrent", [](SphericalExpansionCF<Singular,Vec<3,Complex>>& self, Vec<3> sp, Vec<3> ep, Complex j, int num)
-    { self.MP().AddCurrent(sp, ep, j, num); },
+    { SingularMLExpansion<Vec<3,Complex>>::P2MCurrent(self.MP(), sp, ep, j, num); },
       py::arg("sp"), py::arg("ep"), py::arg("j"), py::arg("num")=100
       )
     ;

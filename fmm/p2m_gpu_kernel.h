@@ -5,11 +5,11 @@
 /*********************************************************************/
 
 /*
-  SphericalExpansion<Singular>::AddCharge and AddDipole of REAL expansions: per source the basis
+  FastP2M (mptools.hpp) of REAL expansions: per source the basis
   T(n,m) = conj(Y_n^m) j_n(kappa r)/s^n, accumulated with the charge weight i kappa c and, for dipoles, with the
   weight i kappa c2 times the direction components (kind 2) or i kappa times the dipole vector's (kind bit 4:
   per source and component, complex); the dipole moments then get the truncated
-  DirectionalDiffAdd as a gather, with the second kappa of AddDipole in its factors kappa/s and kappa*s (so no
+  P2MDipoleFinish as a gather, with the second kappa of the dipoles in its factors kappa/s and kappa*s (so no
   kappa^2 c2 underflows for Laplace, kappa = 1e-16). One group per (leaf, component); every coefficient belongs to
   one work-item, which adds the leaf's sources in their order, so the result is deterministic. P2M_PMAX, P2M_KMAX
   (coefficients per work-item) and P2M_STAGE (sources per stage) are set by GetLeafKernels (mptools_device.cpp), which
@@ -233,7 +233,7 @@ KERNEL(fmm_p2m, GLOBAL_IN(int,lfirst), GLOBAL_IN(int,lcount), GLOBAL_IN(int,lslo
       return;
     }
 
-  // DirectionalDiffAdd(d, res, s) of kappa times the dipole moments, d = (w+ + w-, (w+ - w-)/i, wz), gathered per coefficient
+  // P2MDipoleFinish (mptools.cpp) of kappa times the dipole moments, d = (w+ + w-, (w+ - w-)/i, wz), gathered per coefficient
   LOCAL_PTR(Complex<REAL>) Mp = (LOCAL_PTR(Complex<REAL>))(shm);
   LOCAL_PTR(Complex<REAL>) Mm = Mp + P2M_NC;
   LOCAL_PTR(Complex<REAL>) Mz = Mp + 2*P2M_NC;
