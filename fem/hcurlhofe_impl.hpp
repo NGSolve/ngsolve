@@ -646,11 +646,11 @@ namespace ngfem
             if (vnums[sv[b]] > vnums[sv[b+1]]) swap (sv[b], sv[b+1]);
         Tx la = lam[sv[0]], lb = lam[sv[1]], lc = lam[sv[2]], ld = lam[sv[3]];
         Tx t = 1-ld;
-        JacobiPolynomialFix<1,1>::EvalScaledMult
+        JacobiPolynomialFix<1,1>::EvalScaledMult1Assign
           (p-3, lb-la, la+lb, la*lb, SBLambda([&](int m, Tx f) LAMBDA_INLINE
           {
             int i = m+2;
-            IntegratedJacobiPolynomialAlpha(2*i).EvalScaledMult
+            IntegratedJacobiPolynomialAlpha(2*i).EvalScaledMult1Assign
               (p-i-1, 2*lc-t, t, lc, SBLambda([&](int n, Tx g) LAMBDA_INLINE
               {
                 int j = n+1;
@@ -663,7 +663,7 @@ namespace ngfem
                   }));
               }));
           }));
-        IntegratedJacobiPolynomialAlpha(3).EvalScaledMult
+        IntegratedJacobiPolynomialAlpha(3).EvalScaledMult1Assign
           (p-3, 2*lc-t, t, lc, SBLambda([&](int n, Tx g) LAMBDA_INLINE
           {
             int j = n+1;

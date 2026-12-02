@@ -661,7 +661,7 @@ template <typename MIP, typename TFA>
 
           // Typ 1
           IntLegNoBubble::
-            EvalScaledMult (p-1, xi, sum, bub, 
+            EvalScaledMult1Assign (p-1, xi, sum, bub, 
                             SBLambda([&](int k, Tx polk) LAMBDA_INLINE
                                      {
                                        IntegratedJacobiPolynomialAlpha jac(2*k+3);
@@ -702,11 +702,11 @@ template <typename MIP, typename TFA>
         // a f Dg x Dh + b g Dh x Df + c h Df x Dg, i+j+k <= q+1
         auto fgh = [&] (int q, auto coefs)
           {
-            JacobiPolynomialFix<1,1>::EvalScaledMult
+            JacobiPolynomialFix<1,1>::EvalScaledMult1Assign
               (q-3, lb-la, la+lb, la*lb, SBLambda([&](int m, Tx f) LAMBDA_INLINE
               {
                 int i = m+2;
-                IntegratedJacobiPolynomialAlpha(2*i).EvalScaledMult
+                IntegratedJacobiPolynomialAlpha(2*i).EvalScaledMult1Assign
                   (q-i-1, 2*lc-t, t, lc, SBLambda([&](int n, Tx g) LAMBDA_INLINE
                   {
                     int j = n+1;
@@ -721,7 +721,7 @@ template <typename MIP, typename TFA>
         // g = Phat^3_j, h = Phat^{2j+3}_k, j+k <= q
         auto gh1 = [&] (int q, auto func)
           {
-            IntegratedJacobiPolynomialAlpha(3).EvalScaledMult
+            IntegratedJacobiPolynomialAlpha(3).EvalScaledMult1Assign
               (q-2, 2*lc-t, t, lc, SBLambda([&](int n, Tx g) LAMBDA_INLINE
               {
                 int j = n+1;
@@ -747,7 +747,7 @@ template <typename MIP, typename TFA>
             fgh (pd+1, [&](int i, int j, int k, Tx f, Tx g, Tx h) LAMBDA_INLINE
                  { shape[ii++] = aDvDw_bDwDu_cDuDv (i*f, j*g, k*h, f, g, h); });
             // (26) = (j+k+2) g Dh x W - k curl(g h W), W = Whitney(A,B)
-            IntegratedJacobiPolynomialAlpha(3).EvalScaledMult
+            IntegratedJacobiPolynomialAlpha(3).EvalScaledMult1Assign
               (pd-2, 2*lc-t, t, lc, SBLambda([&](int n, Tx g) LAMBDA_INLINE
               {
                 int j = n+1;
@@ -1252,7 +1252,7 @@ template <typename MIP, typename TFA>
 
             // Typ 1
             IntLegNoBubble::
-              EvalScaledMult (pf-1, xi, sum, bub, 
+              EvalScaledMult1Assign (pf-1, xi, sum, bub, 
                               SBLambda([&](int k, Tx polk) LAMBDA_INLINE
                                        {
                                          IntegratedJacobiPolynomialAlpha jac(2*k+3);

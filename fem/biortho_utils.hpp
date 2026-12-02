@@ -41,7 +41,7 @@ namespace ngfem
   INLINE void BiorthoTrigShapes (int p, Tx la, Tx lb, Tx lc, TZ mz, int & ii, TFA & shape)
   {
     Tx s = la+lb, t = s+lc;
-    JacobiPolynomialFix<1,1>::EvalScaledMult
+    JacobiPolynomialFix<1,1>::EvalScaledMult1Assign
       (p-2, lb-la, s, la*lb, SBLambda([&](int m, Tx f) LAMBDA_INLINE
       {
         int i = m+2;
