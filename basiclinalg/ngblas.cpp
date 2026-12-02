@@ -375,11 +375,12 @@ namespace ngbla
             constexpr int NV = nbm1.value+1;
             auto cols = [&] (auto UJ, auto MASK) NGK_LAMBDA_INLINE
               {
+                constexpr bool MASKED = decltype(MASK)::value;
                 Vec<NV,SIMD<double>> res;
-                KMatTransVecCols<NV,decltype(UJ)::value,decltype(MASK)::value> (h, a.Data()+i, dist, x.Data(), mask, res);
+                KMatTransVecCols<NV,decltype(UJ)::value,MASKED> (h, a.Data()+i, dist, x.Data(), mask, res);
                 Iterate<NV> ([&] (auto v) NGK_LAMBDA_INLINE
                   {
-                    if constexpr (decltype(MASK)::value && v.value == NV-1)
+                    if constexpr (MASKED && v.value == NV-1)
                       store (&y(i+v.value*SW), res.template Get<v.value>(), mask);
                     else
                       store (&y(i+v.value*SW), res.template Get<v.value>());
