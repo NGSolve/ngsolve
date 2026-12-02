@@ -2083,6 +2083,7 @@ namespace ngsfmm
       SphericalExpansion<Regular,elem_type,T_Kappa> mp;
       MyMutex lock;
       Array<Vec<3>> targets;
+      Array<int> target_nrs;   // the numbers AddTarget got with the targets
       Array<tuple<Vec<3>,double>> vol_targets;      
       int total_targets;
       int device_order = -1;   // a leaf the device evaluates: its L2P and the M2P up to this order (FMMDeviceL2P)
@@ -2348,21 +2349,23 @@ namespace ngsfmm
       {
         CreateChilds();
 
-        for (auto t : targets)
-          AddTarget (t);
+        for (size_t i = 0; i < targets.Size(); i++)
+          AddTarget (targets[i], target_nrs[i]);
         for (auto [x,r] : vol_targets)
           AddVolumeTarget (x,r);
 
         targets.SetSize0();
+        target_nrs.SetSize0();
         vol_targets.SetSize0();
       }
 
-      template <typename TTRG>
-      bool StoreTarget (Array<TTRG> & trgs, const TTRG & trg)
+      // append: adds the target to trgs
+      template <typename TTRG, typename TAPPEND>
+      bool StoreTarget (const Array<TTRG> & trgs, TAPPEND append)
       {
         lock_guard<mutex> guard(node_mutex);
         if (have_childs) return false;
-        trgs.Append (trg);
+        append();
         if (level > params.maxlevel) return true;
         if (trgs.Size() < params.maxdirect && r*abs(mp.Kappa()) < params.split_kr)
           return true;
@@ -2370,17 +2373,17 @@ namespace ngsfmm
         return true;
       }
 
-      void AddTarget (Vec<3> x)
+      void AddTarget (Vec<3> x, int nr)
       {
-        if (have_childs || !StoreTarget (targets, x))
-          childs[GetChildNum(x)] -> AddTarget(x);
+        if (have_childs || !StoreTarget (targets, [&] { targets.Append (x); target_nrs.Append (nr); }))
+          childs[GetChildNum(x)] -> AddTarget(x, nr);
       }
 
 
       void AddVolumeTarget (Vec<3> x, double tr)
       {
         if (MaxNorm(x-center) > r+tr) return;
-        if (have_childs || !StoreTarget (vol_targets, tuple{x,tr}))
+        if (have_childs || !StoreTarget (vol_targets, [&] { vol_targets.Append (tuple{x,tr}); }))
           for (auto & child : childs)
             child->AddVolumeTarget(x, tr);
       }
@@ -2504,14 +2507,21 @@ namespace ngsfmm
   {
   }
   
-    void AddTarget (Vec<3> t) override
+    void AddTarget (Vec<3> t, int nr) override
     {
-      root.AddTarget (t);
+      root.AddTarget (t, nr);
     }
 
     void AddVolumeTarget (Vec<3> t, double r) override
     {
       root.AddVolumeTarget (t, r);
+    }
+
+    void ParallelForTargets (const std::function<void(int)> & f) override
+    {
+      Array<int> nrs;
+      root.TraverseTree ([&] (Node & node) { nrs.Append (node.target_nrs); });
+      ParallelFor (nrs.Size(), [&](size_t i) { f(nrs[i]); }, TasksPerThread(10));
     }
 
     void CalcMP(shared_ptr<BaseSingularMLExpansion> asingmp, bool onlytargets = true) override

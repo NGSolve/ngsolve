@@ -101,8 +101,11 @@ namespace ngsfmm
     };
 
     virtual ~BaseRegularMLExpansion() = default;
-    virtual void AddTarget(Vec<3> p) = 0;
+    // nr: the caller's number of the target, for ParallelForTargets
+    virtual void AddTarget(Vec<3> p, int nr) = 0;
     virtual void AddVolumeTarget(Vec<3> p, double r) = 0;
+    // f(nr) for the numbers nr (AddTarget) of all targets, in parallel, tree node by tree node in depth-first order
+    virtual void ParallelForTargets(const std::function<void(int)> & f) = 0;
     virtual void CalcMP(shared_ptr<BaseSingularMLExpansion> singmp, bool onlytargets = true) = 0;
     virtual void CollectStatistics(FMMTreeStats & stats) const = 0;
     virtual M2LCounts CollectM2LStatistics(shared_ptr<BaseSingularMLExpansion> singmp) = 0;
