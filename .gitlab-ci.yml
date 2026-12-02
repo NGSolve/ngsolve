@@ -24,6 +24,8 @@ variables:
   UBUNTU_VERSION_LATEST: "25.10"
   UBUNTU_VERSION_LTS: "24.04"
   OPENBLAS_VERSION_PIP: "0.3.33.post1"
+  # temporary: compile everything and overwrite ccache entries (real per-file times in .ninja_log)
+  CCACHE_RECACHE: "1"
 
 include:
   - tests/gitlab-ci/win.yml

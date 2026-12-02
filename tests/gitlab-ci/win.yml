@@ -13,6 +13,11 @@
         Set-Location $env:CI_PROJECT_DIR
         ./tests/gitlab-ci/win/test.ps1
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  artifacts:
+    when: always
+    paths:
+      - build/netgen/.ninja_log
+      - build/ngsolve/.ninja_log
 
 win_build:
   <<: *win

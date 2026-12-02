@@ -39,6 +39,8 @@ mkdir -p build/ngsolve
 cd build/ngsolve
 
 mkdir -p /logs/
+# per-file compile times, kept as job artifact
+trap 'for p in netgen ngsolve; do cp ~/build/ngsolve/$p/.ninja_log /logs/$p.ninja_log && chmod 666 /logs/$p.ninja_log; done || true' EXIT
 # pip3 freeze > /logs/pip_freeze.log
 # chmod 666 /logs/*
 

@@ -10,6 +10,15 @@ mac_build:
   stage: build
   script:
     - source tests/gitlab-ci/mac/build.sh
+  after_script:
+    - source tests/gitlab-ci/mac/set_vars.sh
+    - mkdir -p logs
+    - cp $BUILD_DIR/netgen/.ninja_log logs/netgen.ninja_log || true
+    - cp $BUILD_DIR/ngsolve/.ninja_log logs/ngsolve.ninja_log || true
+  artifacts:
+    when: always
+    paths:
+      - logs/
 
 mac_cleanup:
   <<: *mac
