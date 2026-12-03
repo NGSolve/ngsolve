@@ -2156,7 +2156,12 @@ namespace ngsfmm
 
             // static Timer t("mptool transform Helmholtz-criterion"); RegionTimer r(t);
             singnode.read = true;
-            recording += RecordingSR(&singnode.mp, &mp, &lock, dist);
+            // 3 (order+1)^2 ~ cost of a translation over cost of a direct pair
+            size_t order = max(mp.Order(), singnode.mp.Order());
+            if (!allow_refine && !singnode.childs[0] && size_t(singnode.total_sources) * total_targets < 3 * sqr(order+1))
+              singnodes.Append(&singnode);
+            else
+              recording += RecordingSR(&singnode.mp, &mp, &lock, dist);
             return;
           }
 
