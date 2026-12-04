@@ -797,22 +797,20 @@ namespace ngfem {
           throw Exception("Function not available");
 #else // NGS_PYTHON
 
-          namespace py = pybind11;
+          
+          auto np = py::module_::import_("numpy");
 
-          auto np = py::module::import("numpy");
+          bool new_numpy_einsum_layout = py::cast<bool>(np.attr("__version__").attr("__ge__")("2.4.1"));
 
-          bool new_numpy_einsum_layout = np.attr("__version__").attr("__ge__")("2.4.1").cast<bool>();
-
-          using namespace pybind11::literals;
-          py::object einsum_path = np.attr("einsum_path");
+                    py::object einsum_path = np.attr("einsum_path");
 
           py::list inputs{};
           for (auto icf: input_cfs)
           {
-            py::array::ShapeContainer shape{};
+            std::vector<Py_ssize_t> shape;
             for (int dim: icf->Dimensions())
-              shape->push_back(dim);
-            inputs.append(py::array_t<double>(shape));
+              shape.push_back(dim);
+            inputs.append(NumpyArray<double>(shape).Object());
           }
 
           py::object res;

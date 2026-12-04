@@ -5,25 +5,22 @@
 #include "myAssembling.cpp"
 
    
-// NGCORE_API_EXPORT: gcc gives pybind11 types hidden visibility, and passes it
+// NGCORE_API_EXPORT: gcc gives nanobind types hidden visibility, and passes it
 // on to this function - without it the symbol is not exported and not found
 extern "C" NGCORE_API_EXPORT void mymodule(py::object & res) {
   // import ngsolve such that python base classes are defined    
-  auto ngs = py::module::import("ngsolve");    
+  auto ngs = py::module_::import_("ngsolve");    
 
-  static py::module::module_def def;    
-  py::module m = py::module::create_extension_module("", "", &def);    
+  py::module_ m = ngcore::NewPyModule("ngsolve_jit");    
     
   // ExportMyFESpace(m);
 
   using namespace ngfem;
-  py::class_<MyLaplaceIntegrator, shared_ptr<MyLaplaceIntegrator>, BilinearFormIntegrator>
-    (m, "MyLaplace")
-    .def(py::init<shared_ptr<CoefficientFunction>>())
+  py::class_<MyLaplaceIntegrator, BilinearFormIntegrator>(m, "MyLaplace")
+    .def(InitShared<MyLaplaceIntegrator, shared_ptr<CoefficientFunction>>())
     ;
-  py::class_<MySourceIntegrator, shared_ptr<MySourceIntegrator>, LinearFormIntegrator>
-    (m, "MySource")
-    .def(py::init<shared_ptr<CoefficientFunction>>())
+  py::class_<MySourceIntegrator, LinearFormIntegrator>(m, "MySource")
+    .def(InitShared<MySourceIntegrator, shared_ptr<CoefficientFunction>>())
     ;
   
   m.def ("MyAssembleMatrix",

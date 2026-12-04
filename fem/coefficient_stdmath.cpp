@@ -17,9 +17,9 @@ namespace ngfem
 {
 
 #ifdef NGS_PYTHON
-  NGS_DLL_HEADER void ExportStdMathFunctions(py::module &m);
+  NGS_DLL_HEADER void ExportStdMathFunctions(py::module_ &m);
   
-  void ExportStdMathFunctions(py::module &m)
+  void ExportStdMathFunctions(py::module_ &m)
   {
     ExportStdMathFunction_<GenericSin>(m, "sin", "Sine of argument in radians");
     ExportStdMathFunction_<GenericCos>(m, "cos", "Cosine of argument in radians");

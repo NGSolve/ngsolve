@@ -9,26 +9,15 @@ export EMSCRIPTEN_INCLUDE=$EMSCRIPTEN_SYSROOT/include
 export EMSCRIPTEN_BIN=$EMSCRIPTEN_SYSROOT/bin
 export EMSCRIPTEN_LIB=$EMSCRIPTEN_SYSROOT/lib/wasm32-emscripten/pic
 export SIDE_MODULE_LDFLAGS="-O2 -g0 -sSIDE_MODULE=1 -fwasm-exceptions -sSUPPORT_LONGJMP=0"
+# the wheels ship the shared libraries in netgen_mesher.libs/ and ngsolve.libs/
+export SIDE_MODULE_LDFLAGS="$SIDE_MODULE_LDFLAGS -Wl,-rpath,\$ORIGIN/../netgen_mesher.libs -Wl,-rpath,\$ORIGIN/../ngsolve.libs"
 export TARGETINSTALLDIR=/root/xbuildenv/pyodide-root/cpython/installs/python-${PYTHON_VERSION}/
 export CMAKE_TOOLCHAIN_FILE=/root/emsdk/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake
 
 echo "TARGETINSTALLDIR $TARGETINSTALLDIR"
 sed -i 's/TARGET_SUPPORTS_SHARED_LIBS FALSE/TARGET_SUPPORTS_SHARED_LIBS TRUE/' $CMAKE_TOOLCHAIN_FILE
-# pybind11 strips every python module in a POST_BUILD step. Plain emstrip
-# (llvm-strip) drops the dylink.0 section, which makes the side modules
-# unloadable ("need the dylink section to be first"), so keep that section.
-cat > /root/emstrip_side_module <<EOF
-#!/bin/bash
-exec $(which emstrip) --keep-section=dylink.0 "\$@"
-EOF
-chmod +x /root/emstrip_side_module
-echo 'set(CMAKE_STRIP "/root/emstrip_side_module" CACHE FILEPATH "Emscripten strip")' >> ${CMAKE_TOOLCHAIN_FILE}
 export CCACHE_DIR=/ccache
 ccache -s
-
-cd /root/ngsolve/external_dependencies/netgen/external_dependencies/pybind11
-patch -p1 < /root/pybind11.patch
-cd -
 
 emcmake cmake /root/ngsolve \
       -DCMAKE_CROSSCOMPILING=ON \
@@ -56,6 +45,7 @@ emcmake cmake /root/ngsolve \
       -DUSE_NATIVE_ARCH:UNINITIALIZED=OFF \
       -DUSE_PYTHON:BOOL=ON \
       -DPython3_ROOT_DIR=$TARGETINSTALLDIR \
+      -DPython3_EXECUTABLE=/root/hostpython/bin/python \
       -DPython3_INCLUDE_DIR=$TARGETINSTALLDIR/include/python${PYTHON_MAJOR}.${PYTHON_MINOR} \
       -DPython3_INCLUDE_DIRS=$TARGETINSTALLDIR/include \
       -DNG_INSTALL_DIR_PYTHON=python \
@@ -65,8 +55,7 @@ emcmake cmake /root/ngsolve \
       -DNetgen_DIR=/opt/netgen/lib/cmake/netgen \
       -DCMAKE_INSTALL_PREFIX=/opt/netgen \
       -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-      -DPYBIND_INCLUDE_DIR=/root/ngsolve/external_dependencies/netgen/external_dependencies/pybind11/include \
-      -Dpybind11_INCLUDE_DIR=/root/ngsolve/external_dependencies/netgen/external_dependencies/pybind11/include \
+      -DBUILD_STUB_FILES=OFF \
       -DCMAKE_CXX_FLAGS_RELEASE="" \
       -DBUILD_FOR_CONDA=ON \
       -DUSE_OCC:BOOL=ON \
@@ -74,7 +63,7 @@ emcmake cmake /root/ngsolve \
       -DBUILD_OCC=OFF \
       -DBUILD_ZLIB=ON \
 
-emmake make -j9 install 2>&1 || true
+emmake make -j${NJOBS} install
 
 # cd netgen
 # set -o pipefail

@@ -43,8 +43,8 @@ emcmake cmake .. \
       ${SUBPROJECT_CMAKE_ARGS}
 
 set -o pipefail
-emmake make -j9 install
+emmake make -j${NJOBS} install
 # export VERBOSE=1
-# emmake make -j9 install 2>&1 | tee /root/build_occ.log
+# emmake make -j${NJOBS} install 2>&1 | tee /root/build_occ.log
 cd /root/
 rm -rf OCCT-${OCC_VERSION}

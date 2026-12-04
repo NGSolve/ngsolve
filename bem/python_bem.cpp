@@ -2,7 +2,6 @@
 #include <unordered_map>
 #include <variant>
 
-#include <pybind11/warnings.h>
 
 #include "../ngstd/python_ngstd.hpp"
 #include "python_comp.hpp"
@@ -21,7 +20,7 @@ namespace
   void WarnDeprecated(const string & oldname, const string & replacement)
   {
     string message = oldname + " is deprecated; use " + replacement + " instead.";
-    py::warnings::warn(message.c_str(), PyExc_FutureWarning, 1);
+    PyErr_WarnEx(PyExc_FutureWarning, message.c_str(), 1);
   }
 
   template <class Kernel64, class Kernel32, typename... T_ARGS>
@@ -102,7 +101,7 @@ Keyword arguments:
     Flags flags = CreateFlagsFromKwArgs(kwargs);
     bool given = kwargs.contains("device") ||
       (kwargs.contains("flags") && py::cast<py::dict>(kwargs["flags"]).contains("device"));
-    bool gpu = py::module_::import("sys").attr("modules").contains("ngsolve.gpu");
+    bool gpu = PyContains(py::module_::import_("sys").attr("modules"), py::str("ngsolve.gpu"));
     if (!given || flags.GetStringFlag("device") == "auto")
       flags.SetFlag("device", gpu ? "auto" : "none");
     return flags;
@@ -189,38 +188,38 @@ py::dict FMMInfoToDict (const FMMOperatorInfo & info)
 }
 
 
-void NGS_DLL_HEADER ExportNgsbem(py::module &m)
+void NGS_DLL_HEADER ExportNgsbem(py::module_ &m)
 {
 
   // ****************************   Multipole stuff *********************************
   
   // the generic multipole classes live in ngsolve.fmm (ExportNgsfmm), also under their old names here
-  m.attr("Sphericalharmonics") = py::type::of<SphericalHarmonics<Complex>>();
-  m.attr("SingularMLExpansion") = py::type::of<SingularMLExpansion<Complex>>();
-  m.attr("SingularMLExpansion3") = py::type::of<SingularMLExpansion<Vec<3,Complex>>>();
-  m.attr("RegularMLExpansion") = py::type::of<RegularMLExpansion<Complex>>();
+  m.attr("Sphericalharmonics") = py::type<SphericalHarmonics<Complex>>();
+  m.attr("SingularMLExpansion") = py::type<SingularMLExpansion<Complex>>();
+  m.attr("SingularMLExpansion3") = py::type<SingularMLExpansion<Vec<3,Complex>>>();
+  m.attr("RegularMLExpansion") = py::type<RegularMLExpansion<Complex>>();
 
-  py::class_<SingularMLExpansion<Complex>, shared_ptr<SingularMLExpansion<Complex>>> (py::type::of<SingularMLExpansion<Complex>>())
+  py::borrow<py::class_<SingularMLExpansion<Complex>>>(py::type<SingularMLExpansion<Complex>>())
     .def("AddChargeDensity", [](SingularMLExpansion<Complex> & mp, shared_ptr<CoefficientFunction> charge,
                                 ngcomp::Region reg, int intorder) { AddChargeDensity(mp,charge,reg,intorder); },
          py::arg("charge"), py::arg("region"), py::arg("intorder")=3)
     ;
 
-  py::class_<SingularMLExpansion<Vec<3,Complex>>, shared_ptr<SingularMLExpansion<Vec<3,Complex>>>> (py::type::of<SingularMLExpansion<Vec<3,Complex>>>())
+  py::borrow<py::class_<SingularMLExpansion<Vec<3,Complex>>>>(py::type<SingularMLExpansion<Vec<3,Complex>>>())
     .def("AddCurrentDensity", [](SingularMLExpansion<Vec<3,Complex>> & mp, shared_ptr<CoefficientFunction> current,
                                  ngcomp::Region reg, int intorder) { AddCurrentDensity(mp,current,reg,intorder); },
          py::arg("current"), py::arg("region"), py::arg("intorder")=3)
     ;
 
   
-  py::class_<SphericalHarmonicsCF, shared_ptr<SphericalHarmonicsCF>, CoefficientFunction> (m, "SphericalHarmonicsCF")
-    .def(py::init<int>())
-    .def_property_readonly("sh", [](SphericalHarmonicsCF& self) -> SphericalHarmonics<Complex>& { return self.SH(); })
+  py::class_<SphericalHarmonicsCF, CoefficientFunction>(m, "SphericalHarmonicsCF")
+    .def(InitShared<SphericalHarmonicsCF, int>())
+    .def_prop_ro("sh", [](SphericalHarmonicsCF& self) -> SphericalHarmonics<Complex>& { return self.SH(); })
     ;
 
-  py::class_<SphericalExpansionCF<Regular>, shared_ptr<SphericalExpansionCF<Regular>>, CoefficientFunction> (m, "RegularExpansionCF")
-    .def(py::init<int,double,Vec<3>,double>(), py::arg("order"), py::arg("kappa"),  py::arg("center"), py::arg("rad")=1.0)    
-    .def_property_readonly("sh", [](SphericalExpansionCF<Regular>& self) -> SphericalHarmonics<Complex>& { return self.SH(); })
+  py::class_<SphericalExpansionCF<Regular>, CoefficientFunction>(m, "RegularExpansionCF")
+    .def(InitShared<SphericalExpansionCF<Regular>, int,double,Vec<3>,double>(), py::arg("order"), py::arg("kappa"),  py::arg("center"), py::arg("rad")=1.0)    
+    .def_prop_ro("sh", [](SphericalExpansionCF<Regular>& self) -> SphericalHarmonics<Complex>& { return self.SH(); })
     .def("AddPlaneWave", [](SphericalExpansionCF<Regular>& self, Vec<3> d, Complex c) { self.MP().AddPlaneWave(d, c); })
     .def("In2Out", [](SphericalExpansionCF<Regular>& self, SphericalExpansionCF<Singular>& other, double r) { self.MP().In2Out(other.MP(), r); },
          py::arg("sing"), py::arg("rad"))
@@ -230,9 +229,9 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
     .def("Spectrum", [](SphericalExpansionCF<Regular>& self, bool scaled) { return self.MP().Spectrum(scaled); }, py::arg("scaled"))    
     ;
 
-  py::class_<SphericalExpansionCF<Singular>, shared_ptr<SphericalExpansionCF<Singular>>, CoefficientFunction> (m, "SingularExpansionCF")
-    .def(py::init<int,double,Vec<3>,double>(), py::arg("order"), py::arg("kappa"),  py::arg("center"), py::arg("rad")=1.0)
-    .def_property_readonly("sh", [](SphericalExpansionCF<Singular>& self) -> SphericalHarmonics<Complex>& { return self.SH(); })
+  py::class_<SphericalExpansionCF<Singular>, CoefficientFunction>(m, "SingularExpansionCF")
+    .def(InitShared<SphericalExpansionCF<Singular>, int,double,Vec<3>,double>(), py::arg("order"), py::arg("kappa"),  py::arg("center"), py::arg("rad")=1.0)
+    .def_prop_ro("sh", [](SphericalExpansionCF<Singular>& self) -> SphericalHarmonics<Complex>& { return self.SH(); })
     .def("AddCharge", [](SphericalExpansionCF<Singular>& self, Vec<3> x, Complex c) { SingularMLExpansion<Complex>::P2MCharge(self.MP(), x, c); })
     .def("AddDipole", [](SphericalExpansionCF<Singular>& self, Vec<3> x, Vec<3> d, Complex c) { SingularMLExpansion<Complex>::P2MDipole(self.MP(), x, d, c); })
     .def("AddPlaneWave", [](SphericalExpansionCF<Singular>& self, Vec<3> d, Complex c) { self.MP().AddPlaneWave(d, c); })    
@@ -245,8 +244,8 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
     .def("Spectrum", [](SphericalExpansionCF<Singular>& self, bool scaled) { return self.MP().Spectrum(scaled); }, py::arg("scaled"))
     ;
 
-  py::class_<SphericalExpansionCF<Singular,Vec<3,Complex>>, shared_ptr<SphericalExpansionCF<Singular,Vec<3,Complex>>>, CoefficientFunction> (m, "BiotSavartCF")
-    .def(py::init<int,double,Vec<3>,double>(), py::arg("order"), py::arg("kappa"),  py::arg("center"), py::arg("rad")=1.0)
+  py::class_<SphericalExpansionCF<Singular,Vec<3,Complex>>, CoefficientFunction>(m, "BiotSavartCF")
+    .def(InitShared<SphericalExpansionCF<Singular,Vec<3,Complex>>, int,double,Vec<3>,double>(), py::arg("order"), py::arg("kappa"),  py::arg("center"), py::arg("rad")=1.0)
     .def("AddCurrent", [](SphericalExpansionCF<Singular,Vec<3,Complex>>& self, Vec<3> sp, Vec<3> ep, Complex j, int num)
     { SingularMLExpansion<Vec<3,Complex>>::P2MCurrent(self.MP(), sp, ep, j, num); },
       py::arg("sp"), py::arg("ep"), py::arg("j"), py::arg("num")=100
@@ -258,25 +257,25 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
 
 
   
-  py::class_<SingularMLExpansionCF<Complex>, shared_ptr<SingularMLExpansionCF<Complex>>, CoefficientFunction> (m, "SingularMLExpansionCF")
-    .def(py::init<Vec<3>, double, double>(), py::arg("center"), py::arg("r"), py::arg("kappa"))
-    .def_property_readonly("expansion", [](SingularMLExpansionCF<Complex>& self) { return self.MLExpansion(); })
+  py::class_<SingularMLExpansionCF<Complex>, CoefficientFunction>(m, "SingularMLExpansionCF")
+    .def(InitShared<SingularMLExpansionCF<Complex>, Vec<3>, double, double>(), py::arg("center"), py::arg("r"), py::arg("kappa"))
+    .def_prop_ro("expansion", [](SingularMLExpansionCF<Complex>& self) { return self.MLExpansion(); })
     .def("CreateRegularExpansion", &SingularMLExpansionCF<Complex>::CreateRegularExpansion, py::arg("center"), py::arg("r"))
     ;
-  py::class_<RegularMLExpansionCF<Complex>, shared_ptr<RegularMLExpansionCF<Complex>>, CoefficientFunction> (m, "RegularMLExpansionCF")
-    .def(py::init<shared_ptr<SingularMLExpansionCF<Complex>>,Vec<3>, double>(), py::arg("singularexpansion"), py::arg("center"), py::arg("r"))
-    .def_property_readonly("expansion", [](RegularMLExpansionCF<Complex>& self) { return self.MLExpansion(); })
+  py::class_<RegularMLExpansionCF<Complex>, CoefficientFunction>(m, "RegularMLExpansionCF")
+    .def(InitShared<RegularMLExpansionCF<Complex>, shared_ptr<SingularMLExpansionCF<Complex>>,Vec<3>, double>(), py::arg("singularexpansion"), py::arg("center"), py::arg("r"))
+    .def_prop_ro("expansion", [](RegularMLExpansionCF<Complex>& self) { return self.MLExpansion(); })
     ;
 
 
-  py::class_<SingularMLExpansionCF<Vec<3,Complex>>, shared_ptr<SingularMLExpansionCF<Vec<3,Complex>>>, CoefficientFunction> (m, "BiotSavartSingularMLCF")
-    .def(py::init<Vec<3>, double, double>(), py::arg("center"), py::arg("r"), py::arg("kappa"))
+  py::class_<SingularMLExpansionCF<Vec<3,Complex>>, CoefficientFunction>(m, "BiotSavartSingularMLCF")
+    .def(InitShared<SingularMLExpansionCF<Vec<3,Complex>>, Vec<3>, double, double>(), py::arg("center"), py::arg("r"), py::arg("kappa"))
     .def("CreateRegularExpansion", &SingularMLExpansionCF<Vec<3,Complex>>::CreateRegularExpansion, py::arg("center"), py::arg("r"))    
-    .def_property_readonly("expansion", [](SingularMLExpansionCF<Vec<3,Complex>>& self) { return self.MLExpansion(); })
+    .def_prop_ro("expansion", [](SingularMLExpansionCF<Vec<3,Complex>>& self) { return self.MLExpansion(); })
     ;
-  py::class_<RegularMLExpansionCF<Vec<3,Complex>>, shared_ptr<RegularMLExpansionCF<Vec<3,Complex>>>, CoefficientFunction> (m, "BiotSavartRegularMLCF")
-    .def(py::init<shared_ptr<SingularMLExpansionCF<Vec<3,Complex>>>,Vec<3>, double>(), py::arg("mp"), py::arg("center"), py::arg("r"))
-    .def_property_readonly("expansion", [](RegularMLExpansionCF<Vec<3,Complex>>& self) { return self.MLExpansion(); })
+  py::class_<RegularMLExpansionCF<Vec<3,Complex>>, CoefficientFunction>(m, "BiotSavartRegularMLCF")
+    .def(InitShared<RegularMLExpansionCF<Vec<3,Complex>>, shared_ptr<SingularMLExpansionCF<Vec<3,Complex>>>,Vec<3>, double>(), py::arg("mp"), py::arg("center"), py::arg("r"))
+    .def_prop_ro("expansion", [](RegularMLExpansionCF<Vec<3,Complex>>& self) { return self.MLExpansion(); })
     ;
 
   
@@ -285,8 +284,8 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
 
   // ************************** Potential and integral operators *******************************************
 
-  py::class_<IntegralOperator,shared_ptr<IntegralOperator>> (m, "IntegralOperator")
-    .def_property_readonly("mat", &IntegralOperator::GetMatrix)
+  py::class_<IntegralOperator>(m, "IntegralOperator")
+    .def_prop_ro("mat", &IntegralOperator::GetMatrix)
     .def("NearFieldMatrix", &IntegralOperator::GetNearFieldMatrix)
 
     .def("GetFMMInfo", [](shared_ptr<IntegralOperator> iop) {
@@ -294,8 +293,7 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
     })
 
     .def("CalcSubMatrix", [](shared_ptr<IntegralOperator> iop,
-                             py::array_t<DofId, py::array::c_style | py::array::forcecast> rowids,
-                             py::array_t<DofId, py::array::c_style | py::array::forcecast> colids) {
+                             NumpyArray<DofId> rowids, NumpyArray<DofId> colids) {
 
       FlatArray<DofId> rowidsa(rowids.size(), rowids.mutable_data());
       FlatArray<DofId> colidsa(colids.size(), colids.mutable_data());      
@@ -420,8 +418,7 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
         ctx,
       };
 
-      return py::capsule(backend, "backend", [](void* p)
-      {
+      return py::capsule(backend, "backend", [](void* p) noexcept {
         auto* backend = static_cast<Backend*>(p);
         if (backend->ctx)
           delete static_cast<Context*>(backend->ctx);
@@ -455,21 +452,22 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
 
 
   
-  py::class_<BasePotentialCF, CoefficientFunction, shared_ptr<BasePotentialCF>> (m, "PotentialCF")
+  py::class_<BasePotentialCF, CoefficientFunction>(m, "PotentialCF")
     .def("__call__", [](shared_ptr<BasePotentialCF> self, py::args args, py::kwargs kwargs) -> py::object
     {
-      auto base_call = py::type::of<CoefficientFunction>().attr("__call__");
+      auto base_call = py::type<CoefficientFunction>().attr("__call__");
       if (args.size() != 1 || !kwargs.empty())
         return base_call(self, *args, **kwargs);
 
       // Keep structured mesh-point arrays on the inherited call path.
-      bool coordinate_array = py::isinstance<py::array>(args[0]) &&
-        py::cast<py::array>(args[0]).dtype().kind() != 'V';
+      // strict ndarray check, isinstance<PyArray> accepts anything numpy.asarray takes
+      bool coordinate_array = py::isinstance(args[0], py::module_::import_("numpy").attr("ndarray")) &&
+        py::cast<PyArray>(args[0]).dtype().kind() != 'V';
       if (!(py::isinstance<py::tuple>(args[0]) || py::isinstance<py::list>(args[0]) || coordinate_array))
         return base_call(self, *args, **kwargs);
 
-      auto coordinates = py::reinterpret_borrow<py::sequence>(args[0]);
-      if ((coordinate_array && py::cast<py::array>(args[0]).ndim() != 1) || coordinates.size() != 3)
+      auto coordinates = py::borrow<py::sequence>(args[0]);
+      if ((coordinate_array && py::cast<PyArray>(args[0]).ndim() != 1) || py::len(coordinates) != 3)
         throw py::value_error("Potential evaluation requires one point with 3 coordinates");
       Vec<3> point;
       for (int i = 0; i < 3; i++)
@@ -487,10 +485,10 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
           self->Evaluate(mip, values);
           if (self->Dimensions().Size() == 0)
             return py::cast(values(0));
-          py::tuple result(self->Dimension());
+          py::tuple_builder result(self->Dimension());
           for (int i = 0; i < self->Dimension(); i++)
-            result[i] = py::cast(values(i));
-          return result;
+            result.put(py::cast(values(i)));
+          return result.commit();
         };
       if (self->IsComplex())
         return evaluate(Vector<Complex>(self->Dimension()));
@@ -511,7 +509,7 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
     })
     ;
 
-  py::class_<BasePotentialOperator, shared_ptr<BasePotentialOperator>> (m, "PotentialOperator")
+  py::class_<BasePotentialOperator>(m, "PotentialOperator")
     .def("Operator", [](shared_ptr<BasePotentialOperator> pot, string name) {
         return pot->MakeDiffBasePotential(name);
     })
@@ -536,14 +534,14 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
     .def("__str__", [](BasePotentialOperator & self) { return ToString(self); })
     ;
   
-  py::class_<BasePotentialOperatorAndTest> (m, "BasePotentialOperatorAndTest")
+  py::class_<BasePotentialOperatorAndTest>(m, "BasePotentialOperatorAndTest")
     .def("__mul__", [](BasePotentialOperatorAndTest pottest, DifferentialSymbol dx)
     {
       return pottest.MakeIntegralOperator(dx); 
     })
     ;
 
-  py::class_<SumOfPotentialOperatorsAndTest> (m, "SumOfPotentialOperatorsAndTest")
+  py::class_<SumOfPotentialOperatorsAndTest>(m, "SumOfPotentialOperatorsAndTest")
     .def("__mul__", [](SumOfPotentialOperatorsAndTest pottest, DifferentialSymbol dx)
     {
       return pottest.MakeIntegralOperator(dx);
@@ -551,7 +549,7 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
     ;
 
 
-  py::class_<SumOfPotentialOperators> (m, "SumOfPotentialOperators")
+  py::class_<SumOfPotentialOperators>(m, "SumOfPotentialOperators")
     .def(py::self+py::self)
     .def(py::self-py::self)
     .def(-py::self)
@@ -604,7 +602,7 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
       }
     throw Exception("only dim=1 and dim=3 LaplaceSL are supported");
   };
-  m.def("LaplaceSL", laplace_sl, py::arg("potential"), docu_string(bem_operator_kwargs_doc));
+  m.def("LaplaceSL", laplace_sl, py::arg("potential"), py::arg("kwargs"), docu_string(bem_operator_kwargs_doc));
 
 
 
@@ -638,7 +636,7 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
       }
     throw Exception("only dim=1 and dim=3 LaplaceDL are supported");
   };
-  m.def("LaplaceDL", laplace_dl, py::arg("potential"), docu_string(bem_operator_kwargs_doc));
+  m.def("LaplaceDL", laplace_dl, py::arg("potential"), py::arg("kwargs"), docu_string(bem_operator_kwargs_doc));
 
   m.def("HelmholtzSL", [](shared_ptr<SumOfIntegrals> potential, std::variant<double, Complex> kappa, py::kwargs kwargs) -> shared_ptr<BasePotentialOperator> {
     if (potential->icfs.Size()!=1) throw Exception("need one integral");
@@ -661,7 +659,7 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
         (proxy, igl->dx.vb, definedon, GetEvaluatorForVB(proxy, igl->dx.vb), ioparams, fesorder+igl->dx.bonus_intorder, kappa, fp32);
     else
       throw Exception("only dim=1 and dim=3 HelmholtzSL are supported");
-  }, py::arg("potential"), py::arg("kappa"), docu_string(bem_operator_kwargs_doc));
+  }, py::arg("potential"), py::arg("kappa"), py::arg("kwargs"), docu_string(bem_operator_kwargs_doc));
 
   m.def("HelmholtzDL", [](shared_ptr<SumOfIntegrals> potential, std::variant<double, Complex> kappa, py::kwargs kwargs) -> shared_ptr<BasePotentialOperator> {
     if (potential->icfs.Size()!=1) throw Exception("need one integral");
@@ -685,7 +683,7 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
         (proxy, igl->dx.vb, definedon, proxy->Evaluator(), ioparams, fesorder+igl->dx.bonus_intorder, kappa, fp32);
     else
       throw Exception("only dim=1 and dim=3 HelmholtzDL are supported");
-  }, py::arg("potential"), py::arg("kappa"), docu_string(bem_operator_kwargs_doc));
+  }, py::arg("potential"), py::arg("kappa"), py::arg("kwargs"), docu_string(bem_operator_kwargs_doc));
 
 
 
@@ -711,7 +709,7 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
       return MakePotentialFromVariantKappa<CombinedFieldKernel<3,3,double>,CombinedFieldKernel<3,3,Complex>,CombinedFieldKernel<3,3,double,Complex32>,CombinedFieldKernel<3,3,Complex,Complex32>>
         (proxy, igl->dx.vb, definedon, proxy->Evaluator(), ioparams, fesorder+igl->dx.bonus_intorder, kappa, fp32);
     throw Exception("only dim=1 and dim=3 HelmholtzCF are supported");
-  }, py::arg("potential"), py::arg("kappa"), docu_string(bem_operator_kwargs_doc));
+  }, py::arg("potential"), py::arg("kappa"), py::arg("kwargs"), docu_string(bem_operator_kwargs_doc));
 
   m.def("MaxwellDL", [](shared_ptr<SumOfIntegrals> potential, std::variant<double, Complex> kappa, py::kwargs kwargs) -> shared_ptr<BasePotentialOperator> {
     if (potential->icfs.Size()!=1) throw Exception("need one integral");
@@ -731,7 +729,7 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
         (proxy, igl->dx.vb, definedon, GetEvaluatorForVB(proxy, igl->dx.vb), ioparams, fesorder+igl->dx.bonus_intorder, kappa, fp32);
     else
       throw Exception("only dim=3 MaxwellDL are supported");
-  }, py::arg("potential"), py::arg("kappa"), docu_string(bem_operator_kwargs_doc));
+  }, py::arg("potential"), py::arg("kappa"), py::arg("kwargs"), docu_string(bem_operator_kwargs_doc));
 
 
   auto lame_sl = [](shared_ptr<SumOfIntegrals> potential, double E, double nu, py::kwargs kwargs) -> shared_ptr<BasePotentialOperator> {
@@ -756,7 +754,7 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
 
     throw Exception("only dim=3 LameSL is supported");
     };
-  m.def("LameSL", lame_sl, py::arg("term"), py::arg("E"), py::arg("nu"), docu_string(bem_operator_kwargs_doc));
+  m.def("LameSL", lame_sl, py::arg("term"), py::arg("E"), py::arg("nu"), py::arg("kwargs"), docu_string(bem_operator_kwargs_doc));
 
   // K u = LaplaceDL(u) - LaplaceSL(M u) + 2 mu LameSL(M u),  M u = Grad(u)^T n - tr(Grad(u)) n with the surface gradient
   m.def("LameDL", [laplace_sl, laplace_dl, lame_sl](shared_ptr<SumOfIntegrals> term, double E, double nu, py::kwargs kwargs) {
@@ -783,7 +781,7 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
     return SumOfPotentialOperators(1.0, laplace_dl(term, kwargs))
       - SumOfPotentialOperators(1.0, laplace_sl(mterm, kwargs))
       + SumOfPotentialOperators(2 * mu, lame_sl(mterm, E, nu, kwargs));
-  }, py::arg("term"), py::arg("E"), py::arg("nu"), docu_string(bem_operator_kwargs_doc));
+  }, py::arg("term"), py::arg("E"), py::arg("nu"), py::arg("kwargs"), docu_string(bem_operator_kwargs_doc));
 
 
 

@@ -1071,7 +1071,7 @@ namespace ngcomp
 
 using namespace ngcomp;
 
-void ExportReadAnsys (py::module & m)
+void ExportReadAnsys (py::module_ & m)
 {
     m.def("ReadAnsysInp", [](const string & filename, double scale) -> py::dict
     {
@@ -1108,19 +1108,19 @@ void ExportReadAnsys (py::module & m)
           if (mat.hasE)   d["E"]   = mat.E;
           if (mat.hasNu)  d["nu"]  = mat.nu;
           if (mat.hasRho) d["rho"] = mat.rho;
-          mats[py::str(name)] = d;
+          mats[py::str(name.c_str())] = d;
         }
       res["materials"] = mats;
 
       // "true" domains: one Region(VOL) per body/part (overlap-safe)
       py::dict domains;
       for (auto & [name, nrs] : vol_regions)
-        domains[py::str(name)] = py::cast(MakeRegion(VOL, nrs, nvol));
+        domains[py::str(name.c_str())] = py::cast(MakeRegion(VOL, nrs, nvol));
       res["domains"] = domains;
 
       py::dict material_regions;
       for (auto & [name, nrs] : mat_cells)
-        material_regions[py::str(name)] = py::cast(MakeRegion(VOL, nrs, nvol));
+        material_regions[py::str(name.c_str())] = py::cast(MakeRegion(VOL, nrs, nvol));
       res["material_regions"] = material_regions;
 
       // standalone *ELSET named selections (not bodies): element-number lists,
@@ -1130,13 +1130,13 @@ void ExportReadAnsys (py::module & m)
         {
           py::list l;
           for (int e : els) l.append(e);
-          elsets[py::str(name)] = l;
+          elsets[py::str(name.c_str())] = l;
         }
       res["element_sets"] = elsets;
 
       py::dict boundaries;
       for (auto & [name, nrs] : bnd_regions)
-        boundaries[py::str(name)] = py::cast(MakeRegion(BND, nrs, nbnd));
+        boundaries[py::str(name.c_str())] = py::cast(MakeRegion(BND, nrs, nbnd));
       res["boundaries"] = boundaries;
 
       // contact pairs / ties: each references two *SURFACE names, which are
@@ -1165,7 +1165,7 @@ void ExportReadAnsys (py::module & m)
       // codim-2 edge regions (3D only; e.g. for line loads)
       py::dict edges;
       for (auto & [name, nrs] : bbnd_regions)
-        edges[py::str(name)] = py::cast(MakeRegion(BBND, nrs, nbbnd));
+        edges[py::str(name.c_str())] = py::cast(MakeRegion(BBND, nrs, nbbnd));
       res["edges"] = edges;
 
       // node sets -> 0-based ngsolve vertex numbers
@@ -1176,7 +1176,7 @@ void ExportReadAnsys (py::module & m)
           for (int id : ids)
             if (id >= 0 && id < (int)id2vertex.size() && id2vertex[id] >= 0)
               verts.append(id2vertex[id]);
-          nodesets[py::str(name)] = verts;
+          nodesets[py::str(name.c_str())] = verts;
         }
       res["node_sets"] = nodesets;
 

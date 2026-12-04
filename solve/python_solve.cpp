@@ -1,8 +1,5 @@
 #ifdef NGS_PYTHON
 #include "../ngstd/python_ngstd.hpp"
-#include<pybind11/numpy.h>
-#include<pybind11/stl_bind.h>
-#include<pybind11/stl.h>
 #include <solve.hpp>
 #include "../fem/tpintrule.hpp"
 using namespace ngsolve;
@@ -10,9 +7,9 @@ using namespace ngsolve;
 
 typedef GridFunction GF;
 
-void ExportVisFunctions(py::module &m);
+void ExportVisFunctions(py::module_ &m);
 
-void NGS_DLL_HEADER ExportNgsolve(py::module &m ) {
+void NGS_DLL_HEADER ExportNgsolve(py::module_ &m ) {
     m.def ("__Cleanup", []()
             {
               GetPreconditionerClasses().Cleanup();
@@ -108,7 +105,7 @@ void NGS_DLL_HEADER ExportNgsolve(py::module &m ) {
            py::arg("reset")=false,
            py::arg("title")="",
            py::arg("number_format")="%.3e",
-           py::arg("unit")="",
+           py::arg("unit")="", py::arg("kwargs"),
            docu_string(R"raw_string(
 Parameters:
 
@@ -199,7 +196,7 @@ unit : string
                 Ng_TclCmd ("set ::selectvisual solution;\n");
               },
              py::arg("gf"),py::arg("sd")=2,py::arg("autoscale")=true,
-           py::arg("min")=0.0,py::arg("max")=1.0, docu_string(R"raw_string(
+           py::arg("min")=0.0,py::arg("max")=1.0, py::arg("kwargs"), docu_string(R"raw_string(
 Parameters:
 
 gf : ngsolve.comp.GridFunction
@@ -225,7 +222,7 @@ max : float
                                        mesh->SelectMesh();
                                        Ng_TclCmd ("set ::selectvisual mesh;\n");
                                      }, py::arg("mesh")
-             );
+             , py::arg("kwargs"));
     // Draw other objects (for example geometries)
     m.def("Draw",[](py::object obj) { obj.attr("Draw")(); });
 
@@ -279,11 +276,11 @@ max : float
                if (need_redraw)
                  Ng_Redraw(true);
              },
-             py::arg("deformation")=nullopt,
-             py::arg("min")=nullopt,
-             py::arg("max")=nullopt,
-             py::arg("clipnormal")=nullopt,
-          py::arg("clipping")=nullopt, docu_string(R"raw_string(
+             py::arg("deformation")=py::none(),
+             py::arg("min")=py::none(),
+             py::arg("max")=py::none(),
+             py::arg("clipnormal")=py::none(),
+          py::arg("clipping")=py::none(), docu_string(R"raw_string(
 Set visualization options
 
 Parameters:
@@ -447,7 +444,7 @@ static auto &GetMappedIR (shared_ptr<MeshAccess> ma, Ngs_Element &el, TIR & ir, 
     throw Exception("GetMappedIR: unknown dimension/VorB combination: " + ToString(vb) + ","+ToString(dim));
 }
 
-void ExportVisFunctions(py::module &m) {
+void ExportVisFunctions(py::module_ &m) {
     m.def("_GetVisualizationData", [] (shared_ptr<ngcomp::MeshAccess> ma, map<ngfem::ELEMENT_TYPE, IntegrationRule> irs) {
             struct ElementInformation {
                 ElementInformation( ngfem::ELEMENT_TYPE type_, bool curved_=false)

@@ -34,5 +34,23 @@ pip_pyodide:
     - bash
   script:
     - ./tests/gitlab-ci/pyodide/build.sh
+  artifacts:
+    paths:
+      - dist/wheels/
   when: manual
+
+# upload on the pip runner (has the PyPI credentials)
+pip_pyodide_upload:
+  image: cerbsim/manylinux_2_28_x86_64_cuda_12.9
+  stage: build
+  tags:
+    - pip
+    - linux
+  needs:
+    - pip_pyodide
+  script:
+    - /opt/python/cp312-cp312/bin/pip install -U twine
+    # TWINE_PASSWORD is scoped to ngsolve, netgen-mesher needs its own token (CI variable PYPI_TOKEN_NETGEN)
+    - TWINE_USERNAME=__token__ TWINE_PASSWORD="$PYPI_TOKEN_NETGEN" /opt/python/cp312-cp312/bin/twine upload --non-interactive --skip-existing dist/wheels/netgen_mesher-*.whl
+    - /opt/python/cp312-cp312/bin/twine upload --non-interactive --skip-existing dist/wheels/ngsolve-*.whl
 

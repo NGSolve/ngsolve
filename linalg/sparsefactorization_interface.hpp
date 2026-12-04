@@ -8,7 +8,7 @@
 
 namespace ngla {
 
-  void ExportSparseFactorizationInterface(py::module &m);
+  void ExportSparseFactorizationInterface(py::module_ &m);
 
 struct MapInnerDofs {
   shared_ptr<BitArray> inner;

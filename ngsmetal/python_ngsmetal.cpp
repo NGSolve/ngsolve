@@ -86,11 +86,12 @@ namespace
 }
 
 
-PYBIND11_MODULE(libngsmetal, m)
+NB_MODULE(libngsmetal, m)
 {
+  NanobindModuleInit();
   InitMetalDevice();      // register as ngs_gpu backend
 
-  py::class_<MetalCaptureContext> (m, "MetalCaptureManager", R"doc(
+  py::class_<MetalCaptureContext>(m, "MetalCaptureManager", R"doc(
 Capture Metal commands submitted inside a Python ``with`` block.
 
 Set ``MTL_CAPTURE_ENABLED=1`` before importing ``ngsolve.ngsmetal``. If the
@@ -100,7 +101,7 @@ Xcode.
 )doc")
     .def(py::init<std::string>(), py::arg("filename"))
     .def("__enter__", &MetalCaptureContext::Enter,
-         py::return_value_policy::reference_internal)
+         py::rv_policy::reference_internal)
     .def("__exit__", [] (MetalCaptureContext & self,
                          py::object, py::object, py::object)
          {
@@ -115,8 +116,8 @@ Xcode.
   
 
 
-  py::class_<GPU_BTDTBMatrix<float>, BaseMatrix, shared_ptr<GPU_BTDTBMatrix<float>>> (m, "GPU_BTDTBMatrix")
-    .def(py::init<const BaseMatrix&>(), py::arg("mat"))
+  py::class_<GPU_BTDTBMatrix<float>, BaseMatrix>(m, "GPU_BTDTBMatrix")
+    .def(InitShared<GPU_BTDTBMatrix<float>, const BaseMatrix&>(), py::arg("mat"))
     ;
 
 }

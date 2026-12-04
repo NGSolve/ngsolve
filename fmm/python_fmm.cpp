@@ -155,7 +155,7 @@ AddCurrent or Calc().
 
   Array<Vec<3>> PointsFromNumpy (py::handle obj, const string & name)
   {
-    auto arr = py::array::ensure(obj);
+    auto arr = PyArray::ensure(obj);
     if (!arr || arr.dtype().kind() == 'c' || arr.ndim() != 2 || arr.shape(1) != 3)
       {
         string msg = name + " must be a real (n,3) array";
@@ -163,7 +163,7 @@ AddCurrent or Calc().
           msg += ", one point per row; got shape (3," + ToString(arr.shape(1)) + "), pass its transpose";
         throw py::value_error(msg);
       }
-    py::array_t<double, py::array::c_style | py::array::forcecast> darr(arr);
+    NumpyArray<double> darr(arr);
     auto a = darr.unchecked<2>();
     Array<Vec<3>> pts(a.shape(0));
     for (size_t i = 0; i < pts.Size(); i++)
@@ -178,13 +178,13 @@ AddCurrent or Calc().
   // n values from a number (broadcast) or a 1-D array of length n
   Array<Complex> ValuesFromNumpy (py::handle obj, size_t n, const string & name)
   {
-    auto arr = py::array::ensure(obj);
+    auto arr = PyArray::ensure(obj);
     if (!arr || string("biufc").find(arr.dtype().kind()) == string::npos)
       throw py::value_error(name + " must be real or complex numbers");
     if (arr.ndim() > 1 || (arr.ndim() == 1 && size_t(arr.shape(0)) != n))
       throw py::value_error(name + " must be a number or a 1-D array of length " + ToString(n)
                             + " (one value per point)");
-    py::array_t<Complex, py::array::c_style | py::array::forcecast> carr(arr);
+    NumpyArray<Complex> carr(arr);
     Array<Complex> vals(n);
     if (carr.ndim() == 0)
       vals = *carr.data();
@@ -197,11 +197,11 @@ AddCurrent or Calc().
   template <typename T>
   py::object EvaluateExpansion (const SingularMLExpansion<T> & self, py::handle points, const string & name)
   {
-    auto arr = py::array::ensure(points);
+    auto arr = PyArray::ensure(points);
     bool single = arr && arr.ndim() == 1;
     if (single && arr.shape(0) != 3)
       throw py::value_error(name + ": a single point must have 3 coordinates, got " + ToString(arr.shape(0)));
-    Array<Vec<3>> pts = PointsFromNumpy(single ? py::object(arr.reshape({1, 3})) : py::reinterpret_borrow<py::object>(points),
+    Array<Vec<3>> pts = PointsFromNumpy(single ? py::object(arr.reshape({1, 3})) : py::borrow<py::object>(points),
                                         name + ": points");
     Array<T> vals(pts.Size());
     {
@@ -212,17 +212,17 @@ AddCurrent or Calc().
       {
         if (single)
           return py::cast(vals[0]);
-        py::array_t<Complex> res(vals.Size());
+        NumpyArray<Complex> res(vals.Size());
         for (size_t i = 0; i < vals.Size(); i++)
           res.mutable_data()[i] = vals[i];
         return res;
       }
     else
       {
-        std::vector<py::ssize_t> shape { py::ssize_t(vals.Size()), 3 };
+        std::vector<Py_ssize_t> shape { Py_ssize_t(vals.Size()), 3 };
         if (single)
           shape.erase(shape.begin());
-        py::array_t<Complex> res(shape);
+        NumpyArray<Complex> res(shape);
         for (size_t i = 0; i < vals.Size(); i++)
           for (int k = 0; k < 3; k++)
             res.mutable_data()[3*i+k] = vals[i](k);
@@ -233,49 +233,54 @@ AddCurrent or Calc().
   FMM_Parameters PointFMMParameters (const py::kwargs & kwargs, bool fp32)
   {
     FMM_Parameters params;
+    auto arg_str = [&kwargs] (const char * name) -> string
+    {
+      py::object obj = kwargs[name];
+      return py::cast<string>(py::str(obj));
+    };
     auto number = [&kwargs] (const char * name, double value) -> double
     {
       if (!kwargs.contains(name))
         return value;
       py::object obj = kwargs[name];
-      if (PyBool_Check(obj.ptr()) || !py::isinstance(obj, py::module_::import("numbers").attr("Real")))
+      if (PyBool_Check(obj.ptr()) || !py::isinstance(obj, py::module_::import_("numbers").attr("Real")))
         throw py::type_error(string("FMM: ") + name + " must be an int or float, got "
-                             + py::cast<string>(py::type::handle_of(obj).attr("__name__")));
+                             + py::cast<string>(obj.type().attr("__name__")));
       try
         {
           return double(py::float_(obj));
         }
-      catch (py::error_already_set & e)
+      catch (py::python_error & e)
         {
           if (!e.matches(PyExc_OverflowError))
             throw;
           throw py::value_error(string("FMM: ") + name + " is out of range");
         }
     };
-    auto number_in = [&number, &kwargs] (const char * name, double value, double lo, bool strict, const char * what) -> double
+    auto number_in = [&number, &kwargs, &arg_str] (const char * name, double value, double lo, bool strict, const char * what) -> double
     {
       double v = number(name, value);
       if (!kwargs.contains(name))
         return v;
       if (!std::isfinite(v) || (strict ? v <= lo : v < lo))
         throw py::value_error(string("FMM: ") + name + " must be finite" + what + ", got "
-                              + py::cast<string>(py::str(kwargs[name])));
+                              + arg_str(name));
       return v;
     };
-    auto integer = [&number, &kwargs] (const char * name, int value) -> int
+    auto integer = [&number, &arg_str] (const char * name, int value) -> int
     {
       double v = number(name, value);
       if (!(v > double(std::numeric_limits<int>::min()) - 1 && v < double(std::numeric_limits<int>::max()) + 1))
-        throw py::value_error(string("FMM: ") + name + " = " + py::cast<string>(py::str(kwargs[name]))
+        throw py::value_error(string("FMM: ") + name + " = " + arg_str(name)
                               + " does not fit an int");
       return int(v);
     };
     params.maxdirect = integer("fmm_maxdirect", params.maxdirect);
     if (params.maxdirect < 2)
-      throw py::value_error("FMM: fmm_maxdirect must be >= 2, got " + py::cast<string>(py::str(kwargs["fmm_maxdirect"])));
+      throw py::value_error("FMM: fmm_maxdirect must be >= 2, got " + arg_str("fmm_maxdirect"));
     params.minorder = integer("fmm_minorder", params.minorder);
     if (params.minorder < 0)
-      throw py::value_error("FMM: fmm_minorder must be >= 0, got " + py::cast<string>(py::str(kwargs["fmm_minorder"])));
+      throw py::value_error("FMM: fmm_minorder must be >= 0, got " + arg_str("fmm_minorder"));
     params.order_factor = number_in("fmm_order_factor", params.order_factor, 0, false, " and >= 0");
     params.separation = number_in("fmm_separation", params.separation, 1, true, " and > 1");
     params.eval_separation = number_in("fmm_eval_separation", params.eval_separation, 0, true, " and > 0");
@@ -288,12 +293,12 @@ AddCurrent or Calc().
         py::object obj = kwargs["device"];
         if (!py::isinstance<py::str>(obj))
           throw py::type_error("FMM: device must be a str ('auto', 'gpu', 'cpu', 'none'), got "
-                               + py::cast<string>(py::type::handle_of(obj).attr("__name__")));
+                               + py::cast<string>(obj.type().attr("__name__")));
         device = py::cast<string>(obj);
         if (device != "auto" && device != "gpu" && device != "cpu" && device != "none")
           throw py::value_error("FMM: device must be one of 'auto', 'gpu', 'cpu', 'none', got '" + device + "'");
       }
-    if (device == "auto" && !py::module_::import("sys").attr("modules").contains("ngsolve.gpu"))
+    if (device == "auto" && !PyContains(py::module_::import_("sys").attr("modules"), py::str("ngsolve.gpu")))
       device = "none";
     params.device = ResolveFMMDevice(device, fp32, /*use_fmm*/ true);
     // the device translations need expansion orders >= 1 (order = minorder + order_factor kappa r)
@@ -348,9 +353,9 @@ AddCurrent or Calc().
   }
 
   template <typename T>
-  py::array ApplyPointFMM (const PointFMM & self, const py::array & q, const std::vector<py::ssize_t> & shape)
+  py::object ApplyPointFMM (const PointFMM & self, const PyArray & q, const std::vector<Py_ssize_t> & shape)
   {
-    py::array_t<T, py::array::c_style | py::array::forcecast> tq(q);
+    NumpyArray<T> tq(q);
     const T * qv = tq.data();
     VVector<T> x(self.nsrc*self.components), y(self.ntgt*self.target_comps*self.components);
     for (size_t i = 0; i < x.Size(); i++)
@@ -359,7 +364,7 @@ AddCurrent or Calc().
       py::gil_scoped_release rel;
       self.mat->Mult(x, y);
     }
-    py::array_t<T> res(shape);
+    NumpyArray<T> res(shape);
     T * data = res.mutable_data();
     auto fy = y.FV();
     for (size_t i = 0; i < fy.Size(); i++)
@@ -367,12 +372,12 @@ AddCurrent or Calc().
     return res;
   }
 
-  py::array PointFMMApplyNumpy (const PointFMM & self, py::handle q)
+  py::object PointFMMApplyNumpy (const PointFMM & self, py::handle q)
   {
-    auto arr = py::array::ensure(q);
+    auto arr = PyArray::ensure(q);
     if (arr && string("biufc").find(arr.dtype().kind()) == string::npos)
       throw py::value_error("FMM: the density must be real or complex numbers");
-    std::vector<py::ssize_t> shape { py::ssize_t(self.ntgt) };
+    std::vector<Py_ssize_t> shape { Py_ssize_t(self.ntgt) };
     if (self.components == 1)
       {
         if (!arr || arr.ndim() != 1 || size_t(arr.shape(0)) != self.nsrc)
@@ -413,25 +418,23 @@ AddCurrent or Calc().
 
 
 
-void NGS_DLL_HEADER ExportNgsfmm(py::module & m)
+void NGS_DLL_HEADER ExportNgsfmm(py::module_ & m)
 {
-  py::class_<SphericalHarmonics<Complex>> (m, "Sphericalharmonics")
-    .def_property_readonly("order", [](SphericalHarmonics<Complex>& self) { return self.Order(); })
+  py::class_<SphericalHarmonics<Complex>>(m, "Sphericalharmonics")
+    .def_prop_ro("order", [](SphericalHarmonics<Complex>& self) { return self.Order(); })
     .def("__setitem__", [](SphericalHarmonics<Complex>& self, tuple<int,int> nm, Complex val)
     { CheckSHIndex(self.Order(), nm); self.Coef(get<0>(nm), get<1>(nm)) = val; })
     .def("__getitem__", [](SphericalHarmonics<Complex>& self, tuple<int,int> nm)
     { CheckSHIndex(self.Order(), nm); return self.Coef(get<0>(nm), get<1>(nm)); })
-    .def_property_readonly("coefs",
-                           py::cpp_function([](SphericalHarmonics<Complex>& self) { return self.Coefs(); },
-                                            py::keep_alive<0,1>()),
-                           "coefficient vector")
+    .def_prop_ro("coefs",[](SphericalHarmonics<Complex>& self) { return self.Coefs(); },
+                           "coefficient vector", py::keep_alive<0,1>())
     .def("RotateZ", [](SphericalHarmonics<Complex>& self, double alpha) { self.RotateZ(alpha); })
     .def("RotateY", [](SphericalHarmonics<Complex>& self, double alpha) { self.RotateY(alpha); })
     .def("FlipZ", [](SphericalHarmonics<Complex>& self) { self.FlipZ(); })    
     ;
 
-  py::class_<SingularMLExpansion<Complex>, shared_ptr<SingularMLExpansion<Complex>>> (m, "SingularMLExpansion")
-    .def(py::init<Vec<3>,double,double>())
+  py::class_<SingularMLExpansion<Complex>>(m, "SingularMLExpansion")
+    .def(InitShared<SingularMLExpansion<Complex>, Vec<3>,double,double>())
     .def("AddCharge", &SingularMLExpansion<Complex>::AddCharge)
     .def("AddDipole", &SingularMLExpansion<Complex>::AddDipole)
     .def("AddCharges", [](SingularMLExpansion<Complex> & self, py::handle points, py::handle charges)
@@ -461,16 +464,12 @@ void NGS_DLL_HEADER ExportNgsfmm(py::module & m)
     .def("Norm", &SingularMLExpansion<Complex>::Norm)    
     .def("__str__", [](SingularMLExpansion<Complex>& mlmp) { return ToString<>(mlmp); })
     .def("Print", [](const SingularMLExpansion<Complex> &self) {
-        py::scoped_ostream_redirect stream(
-            std::cout,
-            py::module_::import("sys").attr("stdout")
-        );
-        self.Print(std::cout);
+        std::stringstream str; self.Print(str); py::print(str.str().c_str());
     })
     ;
 
-  py::class_<SingularMLExpansion<Vec<3,Complex>>, shared_ptr<SingularMLExpansion<Vec<3,Complex>>>> (m, "SingularMLExpansion3")
-    .def(py::init<Vec<3>,double,double>())
+  py::class_<SingularMLExpansion<Vec<3,Complex>>>(m, "SingularMLExpansion3")
+    .def(InitShared<SingularMLExpansion<Vec<3,Complex>>, Vec<3>,double,double>())
     .def("AddCurrent", &SingularMLExpansion<Vec<3,Complex>>::AddCurrent, py::arg("sp"), py::arg("ep"), py::arg("j"), py::arg("num")=100)
     .def("Evaluate", [](const SingularMLExpansion<Vec<3,Complex>> & self, py::handle points)
     { return EvaluateExpansion(self, points, "SingularMLExpansion3.Evaluate"); }, py::arg("points"), evaluate3_doc)
@@ -478,20 +477,16 @@ void NGS_DLL_HEADER ExportNgsfmm(py::module & m)
     ;
 
   
-  py::class_<RegularMLExpansion<Complex>, shared_ptr<RegularMLExpansion<Complex>>> (m, "RegularMLExpansion")
+  py::class_<RegularMLExpansion<Complex>>(m, "RegularMLExpansion")
     .def("Norm", &RegularMLExpansion<Complex>::Norm)    
     .def("__str__", [](RegularMLExpansion<Complex>& mlmp) { return ToString<>(mlmp); })
     .def("Print", [](const RegularMLExpansion<Complex> &self) {
-        py::scoped_ostream_redirect stream(
-            std::cout,
-            py::module_::import("sys").attr("stdout")
-        );
-        self.Print(std::cout);
+        std::stringstream str; self.Print(str); py::print(str.str().c_str());
     })
     ;
 
-  py::class_<PointFMM, shared_ptr<PointFMM>> (m, "FMM", pointfmm_doc)
-    .def(py::init([](py::object sources, py::object targets, string kernel,
+  py::class_<PointFMM>(m, "FMM", pointfmm_doc)
+    .def(py::new_([](py::object sources, py::object targets, string kernel,
                      optional<std::variant<double,Complex>> kappa, string source, string target,
                      py::object source_normals, py::object components, py::kwargs kwargs)
     {
@@ -510,7 +505,7 @@ void NGS_DLL_HEADER ExportNgsfmm(py::module & m)
       if (kwargs.contains("fp32"))
         {
           py::object obj = kwargs["fp32"];
-          if (!PyBool_Check(obj.ptr()) && !py::isinstance(obj, py::module_::import("numpy").attr("bool_")))
+          if (!PyBool_Check(obj.ptr()) && !py::isinstance(obj, py::module_::import_("numpy").attr("bool_")))
             throw py::type_error("FMM: fp32 must be True or False, got " + py::cast<string>(py::repr(obj)));
           fp32 = py::cast<bool>(obj);
         }
@@ -525,7 +520,7 @@ void NGS_DLL_HEADER ExportNgsfmm(py::module & m)
         gradient = target == "gradient";
 
       bool integral = !PyBool_Check(components.ptr())
-        && py::isinstance(components, py::module_::import("numbers").attr("Integral"));
+        && py::isinstance(components, py::module_::import_("numbers").attr("Integral"));
       int comps = integral && components.equal(py::int_(1)) ? 1 : integral && components.equal(py::int_(3)) ? 3 : 0;
       if (!comps)
         throw py::value_error("FMM: components must be 1 or 3, got " + py::cast<string>(py::repr(components)));
@@ -578,11 +573,11 @@ void NGS_DLL_HEADER ExportNgsfmm(py::module & m)
       return self;
     }), py::arg("sources"), py::arg("targets")=py::none(), py::arg("kernel")="laplace",
         py::arg("kappa")=py::none(), py::arg("source")="charges", py::arg("target")="potential",
-        py::arg("source_normals")=py::none(), py::arg("components")=1)
+        py::arg("source_normals")=py::none(), py::arg("components")=1, py::arg("kwargs"))
     .def("__matmul__", &PointFMMApplyNumpy, py::arg("q"))
     .def("__call__", &PointFMMApplyNumpy, py::arg("q"))
-    .def_property_readonly("mat", [](const PointFMM & self) { return self.mat; })
-    .def_property_readonly("shape", [](const PointFMM & self)
+    .def_prop_ro("mat", [](const PointFMM & self) { return self.mat; })
+    .def_prop_ro("shape", [](const PointFMM & self)
                            { return py::make_tuple(self.mat->Height(), self.mat->Width()); })
     ;
 }

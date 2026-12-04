@@ -119,7 +119,7 @@ namespace ngcomp
 }
 
 
-void ExportMyFESpace(py::module m)
+void ExportMyFESpace(py::module_ m)
 {
   using namespace ngcomp;
 

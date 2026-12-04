@@ -235,7 +235,7 @@ namespace ngfem
       string linker_cmd = linker.value_or("ngsld");
       string slink = linker_cmd + " -shared " + object_files + " -o " + lib_file.string();
       if(!linker)
-        slink += " -lngstd -lngbla -lngfem -lngla -lngcomp -lngcore";
+        slink += " -lngstd -lngbla -lngfem -lngla -lngcomp -lngcore -lnanobind";
       for (auto flag : link_flags)
         slink += " "+flag;
 #endif // WIN32

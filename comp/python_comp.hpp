@@ -8,26 +8,21 @@
 #include "gridfunction.hpp"
 #include "periodic.hpp"
 
-namespace pybind11
+namespace nanobind::detail
 {
-  // specialized implementation of polymorphic_type_hook to allow
-  // unregistered derived types convert to registered derived types
-  // by trying to dynamic cast
+  // unregistered derived spaces (e.g. QuasiPeriodicFESpace<double>) are
+  // presented as their registered base PeriodicFESpace
   template<>
-  struct polymorphic_type_hook<ngcomp::FESpace>
+  struct type_hook<ngcomp::FESpace>
   {
-    static const void* get(const ngcomp::FESpace* src, const type_info*& type)
+    static const std::type_info* get(ngcomp::FESpace* src)
     {
-      // for example this could be a QuasiPeriodicFESpace<double>, ...
-      if(auto cast = dynamic_cast<const ngcomp::PeriodicFESpace*>(src))
-        {
-          type = &typeid(ngcomp::PeriodicFESpace);
-          return cast;
-        }
-      // if it's not one of these spaces use the default implementation
-      // for dynamic types
-      type = src ? &typeid(*src) : nullptr;
-      return dynamic_cast<const void*>(src);
+      if (!src) return &typeid(ngcomp::FESpace);
+      if (NB_CALL(nb_type_lookup)(NB_CTX, &typeid(*src)))
+        return &typeid(*src);
+      if(dynamic_cast<const ngcomp::PeriodicFESpace*>(src))
+        return &typeid(ngcomp::PeriodicFESpace);
+      return &typeid(ngcomp::FESpace);
     }
   };
 }
@@ -70,7 +65,7 @@ namespace ngcomp
     py::list nodeorders;
     for (int i = 0; i < 3; i++)
       nodeorders.append (nodes ? py::bytes ((const char*)spec.node_order[i].Data(),
-                                            spec.node_order[i].Size()*sizeof(short)) : py::bytes());
+                                            spec.node_order[i].Size()*sizeof(short)) : py::bytes("", 0));
     return py::make_tuple(type,mesh,flags,
                           py::make_tuple (withbase ? py::cast(spec.base) : py::object(py::none()),
                                           nodes, nodeorders));
@@ -79,22 +74,22 @@ namespace ngcomp
   template<typename FESPACE>
   shared_ptr<FESPACE> fesUnpickle(py::tuple state)
   {
-    auto mesh = state[1].cast<shared_ptr<MeshAccess>>();
-    auto fes = CreateFESpace(state[0].cast<string>(), mesh,
-                             state[2].cast<Flags>());
+    auto mesh = py::cast<shared_ptr<MeshAccess>>(state[1]);
+    auto fes = CreateFESpace(py::cast<string>(state[0]), mesh,
+                             py::cast<Flags>(state[2]));
     if (state.size() > 3)
       {
         FESpace::OrderSpecification spec;
-        py::tuple extra = state[3];
+        py::tuple extra = py::borrow<py::tuple>(state[3]);
         bool creator = !extra[0].is_none();
-        spec.base = creator ? extra[0].cast<shared_ptr<FESpace::BaseOrders>>()
+        spec.base = creator ? py::cast<shared_ptr<FESpace::BaseOrders>>(extra[0])
           : fes->GetOrderSpecification().base;
-        if (extra[1].cast<bool>())
+        if (py::cast<bool>(extra[1]))
           {
-            auto nodeorders = extra[2].cast<py::list>();
+            auto nodeorders = py::borrow<py::list>(extra[2]);
             for (int i = 0; i < 3; i++)
               {
-                std::string s = nodeorders[i].cast<std::string>();
+                std::string s = BytesToString(nodeorders[i]);
                 spec.node_order[i].SetSize (s.size()/sizeof(short));
                 memcpy ((void*)spec.node_order[i].Data(), s.data(), s.size());
               }
@@ -120,15 +115,14 @@ namespace ngcomp
   */
   
   template <typename FES, typename BASE=FESpace>
-  auto ExportFESpace (py::module & m, string pyname, bool module_local = false)
+  auto ExportFESpace (py::module_ & m, string pyname, bool module_local = false)
   {
     auto docu = FES::GetDocu();
     string docstring = docu.GetPythonDocString();
-    // string docuboth = docu.short_docu + "\n\n" + docu.long_docu;
-    auto pyspace = py::class_<FES, shared_ptr<FES>,BASE> (m, pyname.c_str(), docstring.c_str(), py::module_local(module_local));
+    auto pyspace = py::class_<FES, BASE> (m, pyname.c_str(), docstring.c_str());
 
     pyspace
-      .def(py::init([pyspace](shared_ptr<MeshAccess> ma, py::kwargs kwargs)
+      .def(py::new_([pyspace](shared_ptr<MeshAccess> ma, py::kwargs kwargs)
                     {
                       py::list info;
                       info.append(ma);
@@ -141,17 +135,17 @@ namespace ngcomp
                       // connect_auto_update(fes.get());
                       fes -> ConnectAutoUpdate();
                       return fes;
-                    }),py::arg("mesh"))
-    
-      .def(py::pickle(&fesPickle,
-                      (shared_ptr<FES>(*)(py::tuple)) fesUnpickle<FES>))
+                    }),py::arg("mesh"), py::arg("kwargs"))
+
+      .def(PyPickle(&fesPickle,
+                    (shared_ptr<FES>(*)(py::tuple)) fesUnpickle<FES>))
       ;
 
     pyspace.def_static("__flags_doc__", [docu]()
                                         {
                                           py::dict flags_doc;
                                           for (auto & flagdoc : FES::GetDocu().arguments)
-                                            flags_doc[get<0> (flagdoc).c_str()] = get<1> (flagdoc);
+                                            flags_doc[get<0> (flagdoc).c_str()] = get<1> (flagdoc).c_str();
                                           return flags_doc;
                                          });
     

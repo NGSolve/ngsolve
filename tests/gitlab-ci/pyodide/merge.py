@@ -37,6 +37,17 @@ pkg.update(
             "imports": [],
             "depends": [],
         },
+        "libnanobind": {
+            "name": "libnanobind",
+            "version": "3.1.0",
+            "file_name": "libnanobind.zip",
+            "install_dir": "dynlib",
+            "sha256": getHash("libnanobind.zip"),
+            "package_type": "shared_library",
+            "imports": [],
+            "depends": [],
+            "unvendored_tests": False,
+        },
         "libngcore": {
             "name": "libngcore",
             "version": "6.2.2406",
@@ -45,7 +56,7 @@ pkg.update(
             "sha256": getHash("libngcore.zip"),
             "package_type": "shared_library",
             "imports": [],
-            "depends": [],
+            "depends": ["libnanobind"],
             "unvendored_tests": False,
         },
         "libnglib": {

@@ -76,7 +76,7 @@ void SpawnPython ()
                       );
                       Ng_SetRunning (0); 
                     }
-                    catch (py::error_already_set const &) {
+                    catch (py::python_error const &) {
                       PyErr_Print();
                     }
                     cout << "Python shell finished." << endl;
@@ -447,7 +447,7 @@ int NGS_LoadPy (ClientData clientData,
               pyenv.exec_file(init_file_.c_str());
               Ng_SetRunning (0); 
             }
-            catch (py::error_already_set const &) {
+            catch (py::python_error const &) {
               PyErr_Print();
             }
             cout << IM(3) << "Finished executing " << init_file_  << endl;
@@ -730,7 +730,7 @@ int NGSolve_Init (Tcl_Interp * interp)
     PyEval_InitThreads();
 #endif
 
-    py::module::import("__main__");
+    py::module_::import_("__main__");
 
     // only relevant for gui+mpi -> undefined
     // if (MyMPI_GetId(MPI_COMM_WORLD) == 0)
@@ -748,7 +748,7 @@ int NGSolve_Init (Tcl_Interp * interp)
                       pyenv.exec("from ngsolve import *");
                       pyenv.exec("from netgen import *");
                       }
-                      catch (py::error_already_set const &) {
+                      catch (py::python_error const &) {
                         PyErr_Print();
                       }
                     }).detach();
@@ -838,7 +838,7 @@ void Parallel_InitPython ()
 #endif
 
       
-      py::module m = py::module::import("__main__");
+      py::module_ m = py::module_::import_("__main__");
       // pyenv = PythonEnvironment (m);
       {
 	m.def ("Redraw", 

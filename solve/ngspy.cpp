@@ -13,23 +13,24 @@ void __declspec(dllimport) ExportNgla();
 void __declspec(dllimport) ExportNgcomp();
 void __declspec(dllimport) ExportNgsolve();
 */
-void NGS_DLL_HEADER ExportNgstd(py::module &m);
-void NGS_DLL_HEADER ExportNgbla(py::module &m);
-void NGS_DLL_HEADER ExportNgfem(py::module &m);
-void NGS_DLL_HEADER ExportNgsfmm(py::module &m);
-void NGS_DLL_HEADER ExportNgsbem(py::module &m);
-void NGS_DLL_HEADER ExportNgla(py::module &m);
-void NGS_DLL_HEADER ExportNgcomp(py::module &m);
-void NGS_DLL_HEADER ExportNgsolve(py::module &m);
+void NGS_DLL_HEADER ExportNgstd(py::module_ &m);
+void NGS_DLL_HEADER ExportNgbla(py::module_ &m);
+void NGS_DLL_HEADER ExportNgfem(py::module_ &m);
+void NGS_DLL_HEADER ExportNgsfmm(py::module_ &m);
+void NGS_DLL_HEADER ExportNgsbem(py::module_ &m);
+void NGS_DLL_HEADER ExportNgla(py::module_ &m);
+void NGS_DLL_HEADER ExportNgcomp(py::module_ &m);
+void NGS_DLL_HEADER ExportNgsolve(py::module_ &m);
 
 // char * libargv = (char*) { "libngs" };
 // MyMPI mpiinit (1, &libargv);
 
 
 
-PYBIND11_MODULE(ngslib, m)
+NB_MODULE(ngslib, m)
 {
-  py::module::import("pyngcore");
+  NanobindModuleInit();
+  py::module_::import_("pyngcore");
   m.attr("__name__") = "ngsolve";
   /*
   py::object module(py::handle<>(py::borrowed(PyImport_AddModule("ngsolve"))));
@@ -74,23 +75,23 @@ PYBIND11_MODULE(ngslib, m)
     try
     {
         m.attr("__version__") = ngsolve_version;
-        py::module ngstd = m.def_submodule("ngstd", "pybind ngstd");
+        py::module_ ngstd = m.def_submodule("ngstd", "pybind ngstd");
         ExportNgstd(ngstd);
-        py::module bla = m.def_submodule("bla", "pybind bla");
+        py::module_ bla = m.def_submodule("bla", "pybind bla");
         ExportNgbla(bla);
-        py::module la = m.def_submodule("la", "pybind la");
+        py::module_ la = m.def_submodule("la", "pybind la");
         ExportNgla(la);
-        py::module fem = m.def_submodule("fem", "pybind fem");
+        py::module_ fem = m.def_submodule("fem", "pybind fem");
         ExportNgfem(fem);
         
-        py::module comp = m.def_submodule("comp", "pybind comp");
+        py::module_ comp = m.def_submodule("comp", "pybind comp");
         ExportNgcomp(comp);
-        py::module fmm = m.def_submodule("fmm", "pybind fmm");
+        py::module_ fmm = m.def_submodule("fmm", "pybind fmm");
         ExportNgsfmm(fmm);
-        py::module bem = m.def_submodule("bem", "pybind bem");
+        py::module_ bem = m.def_submodule("bem", "pybind bem");
         ExportNgsbem(bem);
         
-        py::module solve = m.def_submodule("solve", "pybind solve");
+        py::module_ solve = m.def_submodule("solve", "pybind solve");
         ExportNgsolve(solve);
     }
     catch (ngstd::Exception & e)

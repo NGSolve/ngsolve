@@ -12,7 +12,7 @@ namespace ngfem
   Array<shared_ptr<CoefficientFunction>> MakeCoefficients (py::object py_coef);
 
   template <typename FUNC>
-  void ExportStdMathFunction(py::module &m, string name, string description)
+  void ExportStdMathFunction(py::module_ &m, string name, string description)
   {
     static RegisterClassForArchive<cl_UnaryOpCF<FUNC>, CoefficientFunction> reguopcf;
 
@@ -34,43 +34,51 @@ namespace ngfem
   }
 
   template <typename FUNC>
-  void ExportStdMathFunction_(py::module &m, string name,
+  void ExportStdMathFunction_(py::module_ &m, string name,
                               string description)
   {
     static RegisterClassForArchive<cl_UnaryOpCF<FUNC>, CoefficientFunction> reguopcf;
 
-    m.def(name.c_str(), py::vectorize([](double x)
+    m.def(name.c_str(), [](double x)
     {
         FUNC func;
         return func(x);
-    }), py::arg("x"), description.c_str());
-    m.def(name.c_str(), py::vectorize([](Complex x)
+    }, py::arg("x"), description.c_str());
+    m.def(name.c_str(), [](Complex x)
     {
         FUNC func;
         return func(x);
-    }), py::arg("x"), description.c_str());
+    }, py::arg("x"), description.c_str());
     m.def(name.c_str(), [] (shared_ptr<CoefficientFunction> x) -> shared_ptr<CoefficientFunction> {
         FUNC func;
         return func(x);
       }, py::arg("x"), description.c_str());
+    // numpy arrays
+    m.def(name.c_str(), PyVectorize([](py::object x) -> py::object
+    {
+        FUNC func;
+        if (py::isinstance<py::float_>(x) || py::isinstance<py::int_>(x))
+          return py::cast(func(py::cast<double>(x)));
+        return py::cast(func(py::cast<Complex>(x)));
+    }), description.c_str());
   }
   
 
   template <typename FUNC>
-  void ExportStdMathFunction2(py::module &m, string name, string description, string arg0="x", string arg1="y")
+  void ExportStdMathFunction2(py::module_ &m, string name, string description, string arg0="x", string arg1="y")
   {
     static RegisterClassForArchive<cl_BinaryOpCF<FUNC>, CoefficientFunction> regbinopcf;
 
-    m.def(name.c_str(), py::vectorize([](double x, double y)
+    m.def(name.c_str(), [](double x, double y)
     {
         FUNC func;
         return func(x,y);
-    }), py::arg(arg0.c_str()), py::arg(arg1.c_str()), description.c_str());
-    m.def(name.c_str(), py::vectorize([](Complex x, Complex y)
+    }, py::arg(arg0.c_str()), py::arg(arg1.c_str()), description.c_str());
+    m.def(name.c_str(), [](Complex x, Complex y)
     {
         FUNC func;
         return func(x,y);
-    }), py::arg(arg0.c_str()), py::arg(arg1.c_str()), description.c_str());
+    }, py::arg(arg0.c_str()), py::arg(arg1.c_str()), description.c_str());
     m.def(name.c_str(),
           [](shared_ptr<CoefficientFunction> x,
              shared_ptr<CoefficientFunction> y)
@@ -84,6 +92,18 @@ namespace ngfem
           return BinaryOpCF(x, y, func, FUNC::Name());
         }
     }, py::arg(arg0.c_str()), py::arg(arg1.c_str()), description.c_str());
+    // numpy arrays
+    m.def(name.c_str(), PyVectorize([](py::object x, py::object y) -> py::object
+    {
+        FUNC func;
+        double dx, dy;
+        if (py::try_cast(x, dx) && py::try_cast(y, dy))
+          return py::cast(func(dx, dy));
+        Complex cx, cy;
+        if (py::try_cast(x, cx) && py::try_cast(y, cy))
+          return py::cast(func(cx, cy));
+        throw py::next_overload();
+    }), description.c_str());
   }
 
 

@@ -132,7 +132,7 @@ def get_link_lib_args():
     if sys.platform == "win32":
         q = chr(34)
         args = ["/LIBPATH:" + q + d + q for d in dirs]
-        args += ["nglib.lib", "ngcore.lib", "libngsolve.lib"]
+        args += ["nglib.lib", "ngcore.lib", "nanobind.lib", "libngsolve.lib"]
         return " ".join(args)
     if sys.platform == "darwin":
         args = ["-L" + d for d in dirs]

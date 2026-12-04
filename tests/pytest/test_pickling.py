@@ -2,6 +2,7 @@ from netgen.geom2d import *
 from netgen.csg import unit_cube
 from ngsolve import *
 import pickle
+import pytest
 import numpy
 import io, pytest
 
@@ -350,6 +351,7 @@ _old_domainwise_pickles = {
     "ZzMxNWVhMzQ4M5RDCAAAAAAAAAAAlGWFlGIu"),
 }
 
+@pytest.mark.xfail(reason="pickles written with the pybind11 based versions cannot be loaded (NANOBIND_MIGRATION.md)", strict=True)
 def test_pickle_old_domainwise_cf():
     import base64
     mesh = Mesh(unit_square.GenerateMesh(maxh=0.5))

@@ -1,6 +1,5 @@
 #include "sparsefactorization_interface.hpp"
 #include <la.hpp>
-#include <pybind11/pytypes.h>
 
 namespace ngla {
 

@@ -9,7 +9,8 @@ using namespace ngbla;
 using namespace ngla;
 using namespace ngs_cuda;
 
-PYBIND11_MODULE(_ngscuda, m) {
+NB_MODULE(_ngscuda, m) {
+  NanobindModuleInit();
 
   InitCUDA(1);
   InitCudaDevice();      // register as ngs_gpu backend

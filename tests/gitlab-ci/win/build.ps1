@@ -3,11 +3,6 @@ $ErrorActionPreference = "Stop"
 Write-Host "PATH in build"
 Write-Host $env:PATH
 
-python -m pip install --upgrade pybind11-stubgen
-if ($LASTEXITCODE -ne 0) {
-    Write-Error "pip install failed with exit code $LASTEXITCODE"
-    exit $LASTEXITCODE
-}
 
 git submodule update --init --recursive
 if ($LASTEXITCODE -ne 0) {
@@ -26,6 +21,12 @@ if (-not (Test-Path $env:NETGEN_BUILD_DIR)) {
 }
 
 Set-Location $env:NETGEN_BUILD_DIR
+
+python -m pip install nanobind==3.1.0
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "pip install nanobind failed with exit code $LASTEXITCODE"
+    exit $LASTEXITCODE
+}
 
 $cmakeArgs = @()
 $cmakeArgs += $env:SRC_DIR
