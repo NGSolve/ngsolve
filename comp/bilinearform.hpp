@@ -341,10 +341,13 @@ namespace ngcomp
     const BaseMatrix & GetMatrix (int level) const { CheckMatrix(level); return *mats[level]; }
     // throws if no matrix is assembled on this level
     void CheckMatrix (int level) const;
-    void DeleteMatrix()
+    virtual void DeleteMatrix()
     {
       if(mats.Size())
-        mats.DeleteLast();
+        {
+          mats.Last() = nullptr;   // DeleteLast does not destroy the entry
+          mats.DeleteLast();
+        }
     }
     /// returns the assembled matrix
     shared_ptr<BaseMatrix> GetMatrixPtr () const;
@@ -694,6 +697,17 @@ namespace ngcomp
     }
 
     virtual void AllocateInternalMatrices () override;
+
+    /// also releases the matrices of the static condensation
+    void DeleteMatrix () override
+    {
+      BilinearForm::DeleteMatrix();
+      harmonicext = nullptr;
+      harmonicexttrans = nullptr;
+      innersolve = nullptr;
+      innermatrix = nullptr;
+      harmonicext_ptr = harmonicexttrans_ptr = innersolve_ptr = innermatrix_ptr = nullptr;
+    }
   };
 
 
@@ -717,6 +731,7 @@ namespace ngcomp
     virtual shared_ptr<BilinearForm> GetLowOrderBilinearForm() override;
 
     virtual void AllocateMatrix () override;
+    void DeleteMatrix () override { S_BilinearForm<TSCAL>::DeleteMatrix(); mymatrix = nullptr; }
 
     ///
     virtual void CleanUpLevel() override;
@@ -752,6 +767,7 @@ namespace ngcomp
     virtual ~T_BilinearFormSymmetric () override;
 
     virtual void AllocateMatrix () override;
+    void DeleteMatrix () override { S_BilinearForm<TSCAL>::DeleteMatrix(); mymatrix = nullptr; }
     virtual void CleanUpLevel() override;
     virtual shared_ptr<BilinearForm> GetLowOrderBilinearForm() override;
     
@@ -795,6 +811,7 @@ namespace ngcomp
     virtual shared_ptr<BilinearForm> GetLowOrderBilinearForm() override;
 
     virtual void AllocateMatrix () override;
+    void DeleteMatrix () override { S_BilinearForm<TSCAL>::DeleteMatrix(); mymatrix = nullptr; }
 
     virtual void CleanUpLevel() override;
 

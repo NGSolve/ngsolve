@@ -1295,8 +1295,7 @@ namespace ngcomp
     
     if (reallocate)
       {
-        // delete mats.Last();
-        mats.DeleteLast();
+        DeleteMatrix();
 
         Assemble(lh);
         return;
@@ -3620,8 +3619,8 @@ namespace ngcomp
         cout << IM(3) << "reallocate due to changed special elements" << endl;
       }
 
-    if(reallocate && this->mats.Size())
-      this->mats.DeleteLast();
+    if(reallocate)
+      this->DeleteMatrix();
 
     if (this->mats.Size() < this->ma->GetNLevels())
       {
@@ -6818,6 +6817,7 @@ namespace ngcomp
     virtual ~T_BilinearFormDiagonal ();
 
     virtual void AllocateMatrix () override;
+    void DeleteMatrix () override { S_BilinearForm<TSCAL>::DeleteMatrix(); mymatrix = nullptr; }
 
     virtual void AddElementMatrix (FlatArray<int> dnums1,
 				   FlatArray<int> dnums2,
