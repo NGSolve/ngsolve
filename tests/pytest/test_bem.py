@@ -432,6 +432,23 @@ def test_potential_operator_local_expansion_matches_direct_potential(operator_na
     assert abs(error) < 1e-12
 
 
+def test_potential_local_expansion_with_factor_on_compound_space():
+    mesh = _sphere_mesh(maxh=0.5)
+    fes = SurfaceL2(mesh, order=1) * SurfaceL2(mesh, order=1)
+    u0, u1 = fes.TrialFunction()
+    gfu = GridFunction(fes)
+    gfu.vec.FV().NumPy()[:] = np.linspace(1, 2, fes.ndof)
+
+    screen = WorkPlane(Axes((3, 0, 0), Y, Z)).RectangleC(0.5, 0.5).Face()
+    screen.faces.name = "screen"
+    target_mesh = Mesh(OCCGeometry(screen).GenerateMesh(maxh=0.4)).Curve(1)
+    target_boundary = target_mesh.Boundaries("screen")
+
+    reference = Integrate(LaplaceSL(u1 * ds)(gfu, target_boundary), target_mesh, definedon=target_boundary)
+    scaled = Integrate(LaplaceSL(2 * u1 * ds)(gfu, target_boundary), target_mesh, definedon=target_boundary)
+    assert abs(scaled - 2 * reference) < 1e-10 * abs(reference)
+
+
 @pytest.mark.parametrize(
     "operator_name, kappa, tol",
     [
