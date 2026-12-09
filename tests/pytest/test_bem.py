@@ -432,6 +432,31 @@ def test_potential_operator_local_expansion_matches_direct_potential(operator_na
     assert abs(error) < 1e-12
 
 
+@pytest.mark.parametrize("local_expansion", [False, True])
+def test_real_potential_in_complex_expression(local_expansion):
+    mesh = _sphere_mesh(maxh=0.5)
+    fes = SurfaceL2(mesh, order=1)
+    u = fes.TrialFunction()
+    gfu = GridFunction(fes)
+    gfu.vec.FV().NumPy()[:] = np.linspace(1, 2, fes.ndof)
+
+    screen = WorkPlane(Axes((3, 0, 0), Y, Z)).RectangleC(0.5, 0.5).Face()
+    screen.faces.name = "screen"
+    target_mesh = Mesh(OCCGeometry(screen).GenerateMesh(maxh=0.4)).Curve(1)
+    target_boundary = target_mesh.Boundaries("screen")
+    args = (gfu, target_boundary) if local_expansion else (gfu,)
+
+    def integrate(cf):
+        return Integrate(cf, target_mesh, definedon=target_boundary)
+
+    laplace = LaplaceSL(u * ds)(*args)
+    helmholtz = HelmholtzSL(u * ds, kappa=1.5)(*args)
+    reference = integrate(laplace)
+    assert abs(reference) > 1e-2
+    assert abs(integrate(1j * laplace) - 1j * reference) < 1e-14
+    assert abs(integrate(helmholtz - laplace) - (integrate(helmholtz) - reference)) < 1e-14
+
+
 def test_potential_local_expansion_with_factor_on_compound_space():
     mesh = _sphere_mesh(maxh=0.5)
     fes = SurfaceL2(mesh, order=1) * SurfaceL2(mesh, order=1)
