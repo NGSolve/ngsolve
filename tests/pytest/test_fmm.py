@@ -210,6 +210,19 @@ def test_singular_expansion():
 
 
 @pytest.mark.parametrize("kappa", [1e-16, 3.0])
+def test_singular_expansion_small_length_scale(kappa):
+    s = 1e-9
+    r = np.random.default_rng(5)
+    src, q = r.random((3000, 3)) - 0.5, r.standard_normal(3000)
+    x = r.standard_normal((50, 3))
+    x *= 3.5 / np.linalg.norm(x, axis=1)[:, None]
+    mp = SingularMLExpansion((0, 0, 0), s, kappa / s)
+    mp.AddCharges(src * s, q)
+    mp.Calc()
+    check(mp.Evaluate(x * s), direct(x, src, q, kappa) / s)
+
+
+@pytest.mark.parametrize("kappa", [1e-16, 3.0])
 def test_currents(kappa):
     # leaves of up to 3 pieces of the segments (cut at the box planes, num midpoints each); the far targets read only
     # the root expansion, the near ones also leaf expansions
