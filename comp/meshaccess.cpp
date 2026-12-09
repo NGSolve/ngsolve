@@ -2408,6 +2408,8 @@ namespace ngcomp
 
   const Table<size_t> & MeshAccess :: GetElementsOfClass (VorB vb) const
   {
+    static mutex elements_of_class_mutex;
+    lock_guard<mutex> guard(elements_of_class_mutex);
     if (int(elements_of_class_timestamp[vb]) >= mesh.GetTimeStamp())
       return elements_of_class[vb];
 
