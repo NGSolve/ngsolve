@@ -180,6 +180,11 @@ def test_laplace_sl_calc_submatrix_matches_dense():
     assert np.all(np.isfinite(submatrix))
     np.testing.assert_allclose(submatrix, reference, rtol=1e-8, atol=1e-10)
 
+    all_ids = np.arange(fes.ndof, dtype=np.int32)
+    for rows, cols in [(all_ids[:40:2], all_ids[1:40:3]), (all_ids[20::-1], all_ids[:10:-1])]:
+        submatrix = np.asarray(op.CalcSubMatrix(rows, cols))
+        np.testing.assert_allclose(submatrix, dense[np.ix_(rows, cols)], rtol=1e-8, atol=1e-10)
+
 
 def _maxwell_sl(u, v, kappa, **kwargs):
     return kappa * HelmholtzSL(

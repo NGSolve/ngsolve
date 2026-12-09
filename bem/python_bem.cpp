@@ -294,7 +294,8 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
     })
 
     .def("CalcSubMatrix", [](shared_ptr<IntegralOperator> iop,
-                             py::array_t<DofId> rowids, py::array_t<DofId> colids) {
+                             py::array_t<DofId, py::array::c_style | py::array::forcecast> rowids,
+                             py::array_t<DofId, py::array::c_style | py::array::forcecast> colids) {
 
       FlatArray<DofId> rowidsa(rowids.size(), rowids.mutable_data());
       FlatArray<DofId> colidsa(colids.size(), colids.mutable_data());      
