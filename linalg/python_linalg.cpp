@@ -1239,6 +1239,8 @@ void NGS_DLL_HEADER ExportNgla(py::module &m) {
                     { return make_shared<BaseMatrixFromMultiVector> (vec); }))
     .def(py::init<>([] (Matrix<> mat)
                     { return make_shared<BaseMatrixFromMatrix<>> (std::move(mat)); }))
+    .def(py::init<>([] (Matrix<Complex> mat)
+                    { return make_shared<BaseMatrixFromMatrix<Complex>> (std::move(mat)); }))
     .def(py::init<>([] (py::object pyob)
                     { return make_shared<PyLinearOperator> (pyob); }))
     .def("__str__", [](BaseMatrix &self) { return ToString<BaseMatrix>(self); } )
