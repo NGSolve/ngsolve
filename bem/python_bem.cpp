@@ -569,7 +569,7 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
     })
     ;
 
-  m.def("LaplaceSL", [&](shared_ptr<SumOfIntegrals> potential, py::kwargs kwargs) -> shared_ptr<BasePotentialOperator> {
+  auto laplace_sl = [](shared_ptr<SumOfIntegrals> potential, py::kwargs kwargs) -> shared_ptr<BasePotentialOperator> {
     if (potential->icfs.Size()!=1) throw Exception("need one integral");
     auto igl = potential->icfs[0];
     
@@ -602,11 +602,12 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
         ;
       }
     throw Exception("only dim=1 and dim=3 LaplaceSL are supported");
-  }, py::arg("potential"), docu_string(bem_operator_kwargs_doc));
+  };
+  m.def("LaplaceSL", laplace_sl, py::arg("potential"), docu_string(bem_operator_kwargs_doc));
 
 
 
-  m.def("LaplaceDL", [](shared_ptr<SumOfIntegrals> potential, py::kwargs kwargs) -> shared_ptr<BasePotentialOperator> {
+  auto laplace_dl = [](shared_ptr<SumOfIntegrals> potential, py::kwargs kwargs) -> shared_ptr<BasePotentialOperator> {
     if (potential->icfs.Size()!=1) throw Exception("need one integral");
     auto igl = potential->icfs[0];
     if (igl->dx.vb != BND) throw Exception("need boundary integral");
@@ -635,7 +636,8 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
           (proxy, igl->dx.vb, definedon, proxy->Evaluator(), ioparams, fesorder+igl->dx.bonus_intorder, fp32);
       }
     throw Exception("only dim=1 and dim=3 LaplaceDL are supported");
-  }, py::arg("potential"), docu_string(bem_operator_kwargs_doc));
+  };
+  m.def("LaplaceDL", laplace_dl, py::arg("potential"), docu_string(bem_operator_kwargs_doc));
 
   m.def("HelmholtzSL", [](shared_ptr<SumOfIntegrals> potential, std::variant<double, Complex> kappa, py::kwargs kwargs) -> shared_ptr<BasePotentialOperator> {
     if (potential->icfs.Size()!=1) throw Exception("need one integral");
@@ -731,7 +733,7 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
   }, py::arg("potential"), py::arg("kappa"), docu_string(bem_operator_kwargs_doc));
 
 
-  m.def("LameSL", [](shared_ptr<SumOfIntegrals> potential, double E, double nu, py::kwargs kwargs) -> shared_ptr<BasePotentialOperator> {
+  auto lame_sl = [](shared_ptr<SumOfIntegrals> potential, double E, double nu, py::kwargs kwargs) -> shared_ptr<BasePotentialOperator> {
     if (potential->icfs.Size()!=1) throw Exception("need one integral");
     auto igl = potential->icfs[0];
     if (igl->dx.vb != BND) throw Exception("need boundary integral");
@@ -752,7 +754,35 @@ void NGS_DLL_HEADER ExportNgsbem(py::module &m)
         (proxy, igl->dx.vb, definedon, proxy->Evaluator(), ioparams, fesorder+igl->dx.bonus_intorder, fp32, E, nu);
 
     throw Exception("only dim=3 LameSL is supported");
-    }, py::arg("term"), py::arg("E"), py::arg("nu"), docu_string(bem_operator_kwargs_doc));
+    };
+  m.def("LameSL", lame_sl, py::arg("term"), py::arg("E"), py::arg("nu"), docu_string(bem_operator_kwargs_doc));
+
+  // K u = LaplaceDL(u) - LaplaceSL(M u) + 2 mu LameSL(M u),  M u = Grad(u)^T n - tr(Grad(u)) n with the surface gradient
+  m.def("LameDL", [laplace_sl, laplace_dl, lame_sl](shared_ptr<SumOfIntegrals> term, double E, double nu, py::kwargs kwargs) {
+    if (term->icfs.Size()!=1) throw Exception("need one integral");
+    auto igl = term->icfs[0];
+    if (igl->dx.vb != BND) throw Exception("need boundary integral");
+
+    auto proxy = dynamic_pointer_cast<ProxyFunction>(igl->cf);
+    if (!proxy || !proxy->IsTrialFunction() || !proxy->IsPlain())
+      throw Exception("LameDL needs the trial function itself, without factor or operator: LameDL(u*ds, E, nu)");
+    while (auto primary = dynamic_pointer_cast<ProxyFunction>(proxy->Primary()))
+      proxy = primary;
+    if (proxy->Dimension() != 3) throw Exception("only dim=3 LameDL is supported");
+    if (proxy->GetFESpace()->IsComplex()) throw Exception("only real LameDL is supported");
+    auto grad = proxy->GetAdditionalEvaluator("Grad");
+    if (!proxy->Evaluator(VOL) || !proxy->TracedEvaluator(BND) || proxy->Evaluator()->OnlyOnFacets()
+        || !grad || grad->VB() != VOL || !grad->GetTrace())
+      throw Exception("LameDL needs a continuous trial space with the surface gradient Grad(u).Trace(), e.g. VectorH1");
+
+    auto g = proxy->GetAdditionalProxy("Grad")->Trace();
+    auto n = NormalVectorCF(3);
+    auto mterm = make_shared<SumOfIntegrals>(igl->dx.MakeIntegral(TransposeCF(g) * n - TraceCF(g) * n));
+    double mu = E / (2 * (1 + nu));
+    return SumOfPotentialOperators(1.0, laplace_dl(term, kwargs))
+      - SumOfPotentialOperators(1.0, laplace_sl(mterm, kwargs))
+      + SumOfPotentialOperators(2 * mu, lame_sl(mterm, E, nu, kwargs));
+  }, py::arg("term"), py::arg("E"), py::arg("nu"), docu_string(bem_operator_kwargs_doc));
 
 
 

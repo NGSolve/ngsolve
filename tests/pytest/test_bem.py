@@ -463,6 +463,101 @@ def test_dl_grad_potential_local_expansion_matches_direct_potential(operator_nam
     assert np.sqrt(err2 / ref2) < tol
 
 
+def _lame_sl_unit_sphere_potential(density, E, nu):
+    mesh = Mesh(OCCGeometry(Sphere((0, 0, 0), 1)).GenerateMesh(maxh=0.3)).Curve(4)
+    fes = VectorValued(SurfaceL2(mesh, order=2, dual_mapping=False))
+    gf = GridFunction(fes)
+    gf.Set(CF(density), definedon=mesh.Boundaries(".*"))
+    return LameSL(fes.TrialFunction() * ds, E=E, nu=nu)(gf)
+
+
+def _unit_directions(n=20):
+    dirs = np.random.default_rng(1).standard_normal((n, 3))
+    return dirs / np.linalg.norm(dirs, axis=1)[:, None]
+
+
+def test_lame_sl_potential_compressible_near_surface():
+    # Inside the unit sphere int_S dS/(4 pi r) = 1 and int_S d d^T/(4 pi r^3) dS = I/3, so a constant
+    # density t gives the constant field alpha (3 - 4 nu + 1/3) t with alpha = (1+nu) / (2 E (1-nu)).
+    E, nu = 1.0, 0.25
+    t = np.array([0.3, -1.0, 0.5])
+    pot = _lame_sl_unit_sphere_potential(tuple(t), E=E, nu=nu)
+    exact = (1 + nu) / (2 * E * (1 - nu)) * (3 - 4 * nu + 1 / 3) * t
+    for rad, tol in ((0.5, 1e-5), (0.97, 2e-4), (0.997, 2e-4)):
+        for p in rad * _unit_directions():
+            assert np.linalg.norm(np.array(pot(tuple(p))) - exact) < tol * np.linalg.norm(exact)
+
+
+def _kelvin_solution(E, nu, pole):
+    # displacement of the point force e_x at the pole and its traction sigma(u) n; lambda div(u) has a finite
+    # limit for nu -> 1/2, the Stokes pressure -d_x / (4 pi r^3)
+    mu = E / (2 * (1 + nu))
+    d = CF((x, y, z)) - CF(pole)
+    r = Norm(d)
+    u0 = (1 + nu) / ((1 - nu) * 8 * pi * E) * ((3 - 4 * nu) * CF((1, 0, 0)) / r + d * d[0] / r**3)
+    grad_u0 = CF((u0.Diff(x), u0.Diff(y), u0.Diff(z))).Reshape((3, 3)).trans
+    n = specialcf.normal(3)
+    t0 = -nu / (4 * pi * (1 - nu)) * d[0] / r**3 * n + mu * (grad_u0 + grad_u0.trans) * n
+    return u0, t0
+
+
+@pytest.mark.parametrize("E, nu", [(210.0, 0.2), (2.1, 0.5)])
+def test_lame_dl_representation_formula(E, nu):
+    # u = LameSL(t) - LameDL(u) inside the unit sphere; nu = 1/2, E = 3 mu is Stokes
+    pole = (2, 1.5, 1.8)
+    u0, t0 = _kelvin_solution(E, nu, pole)
+    mesh = Mesh(OCCGeometry(Glue(Sphere((0, 0, 0), 1).faces)).GenerateMesh(maxh=0.4)).Curve(4)
+    fes_t = VectorValued(SurfaceL2(mesh, order=2, dual_mapping=False))
+    fes_u = VectorH1(mesh, order=3)
+    gt = GridFunction(fes_t)
+    gt.Set(t0, definedon=mesh.Boundaries(".*"), bonus_intorder=4)
+    gu = GridFunction(fes_u)
+    gu.Set(u0, definedon=mesh.Boundaries(".*"))
+    dsi = ds(bonus_intorder=4)
+    sl = LameSL(fes_t.TrialFunction() * dsi, E, nu)
+    dl = LameDL(fes_u.TrialFunction() * dsi, E, nu)
+
+    screen = WorkPlane(Axes((0, 0, 0), Z, X)).RectangleC(0.8, 0.8).Face()
+    screen.faces.name = "screen"
+    target_mesh = Mesh(OCCGeometry(screen).GenerateMesh(maxh=0.3))
+    target = target_mesh.Boundaries("screen")
+
+    with TaskManager():
+        direct_sl, direct_dl = sl(gt), dl(gu)
+        for p in [(0, 0, 0), (0.3, 0.2, -0.4), (-0.5, 0.1, 0.2), (0.1, -0.6, 0.5)]:
+            dist = np.array(p) - np.array(pole)
+            r = np.linalg.norm(dist)
+            exact = (1 + nu) / ((1 - nu) * 8 * np.pi * E) * ((3 - 4 * nu) * np.array([1.0, 0, 0]) / r + dist * dist[0] / r**3)
+            value = np.array(direct_sl(p)) - np.array(direct_dl(p))
+            assert np.linalg.norm(value - exact) < 1e-5 * np.linalg.norm(exact)
+
+        direct = direct_sl - direct_dl
+        local = sl(gt, target) - dl(gu, target)
+        err2 = Integrate(InnerProduct(local - direct, local - direct), target_mesh, definedon=target)
+        ref2 = Integrate(InnerProduct(u0, u0), target_mesh, definedon=target)
+    assert np.sqrt(err2 / ref2) < 1e-7
+
+
+def test_lame_dl_rejects_unsupported_trial_functions():
+    mesh = _sphere_mesh(maxh=0.5)
+    u = VectorH1(mesh, order=1).TrialFunction()
+    n = specialcf.normal(3)
+    g = Grad(u).Trace()
+    for term, message in [
+        (u * ds + u * ds, "need one integral"),
+        (u * dx, "need boundary integral"),
+        (2 * u * ds, "trial function itself"),
+        ((g.trans * n - Trace(g) * n) * ds, "trial function itself"),
+        (H1(mesh, order=1).TrialFunction() * ds, "only dim=3"),
+        (VectorH1(mesh, order=1, complex=True).TrialFunction() * ds, "only real"),
+        (VectorValued(SurfaceL2(mesh, order=1)).TrialFunction() * ds, "continuous trial space"),
+        (VectorL2(mesh, order=1).TrialFunction() * ds, "continuous trial space"),
+        (VectorFacetFESpace(mesh, order=1).TrialFunction() * ds, "continuous trial space"),
+    ]:
+        with pytest.raises(Exception, match=message):
+            LameDL(term, 1.0, 0.3)
+
+
 # Same setup as:
 # https://github.com/Weggler/docu-ngsbem/blob/main/convergence_timing/Laplace_DtN_Convergence.py
 def test_laplace_dtn_cg_solve_converges_to_docu_fundamental_solution():
