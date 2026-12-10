@@ -751,6 +751,7 @@ namespace ngsbem
     double scalar_correction = 0.0;
     Vec<3> grad_correction { 0.0, 0.0, 0.0 };
     Complex cf_correction = 0.0;
+    Vec<7> lame_correction = 0.0;
     double measure0 = mip0.GetMeasure();
     // Subtract the tangent kernel using the same rule as the curved kernel.
     Vec<3> nx{0.0};
@@ -823,6 +824,28 @@ namespace ngsbem
           }
         cf_correction = dl_correction - Complex(0,1) * kernel->GetKappa() * sl_correction;
       }
+    else if (formula == AnalyticTriangleFormula::lame_sl)
+      {
+        // the LameSLKernel components divided by alpha, d = x-y, (i,j) = 00,01,02,11,12,22
+        Mat<3,3> dyad = LaplaceDyadSL_Polygon(polygon, x);
+        lame_correction = Vec<7> { LaplaceSL_Polygon(polygon, x),
+                                   dyad(0,0), dyad(0,1), dyad(0,2), dyad(1,1), dyad(1,2), dyad(2,2) };
+        for (auto ip : ir)
+          {
+            Vec<2> xi { ip(0), ip(1) };
+            Vec<3> y = p0 + jac * (xi-xi0);
+            Vec<3> d = x-y;
+            double r = L2Norm(d);
+            if (r > 0)
+              {
+                double g = ip.Weight() * measure0 / (4*M_PI*r);
+                double g3 = g / (r*r);
+                lame_correction -= Vec<7> { g, g3*d(0)*d(0), g3*d(0)*d(1), g3*d(0)*d(2),
+                                            g3*d(1)*d(1), g3*d(1)*d(2), g3*d(2)*d(2) };
+              }
+          }
+        lame_correction *= kernel->GetLameAlpha();
+      }
 
     FlatVector<T> vals(evaluator->Dim(), lh);
     evaluator->Apply(fel, mip0, elvec, vals, lh);
@@ -835,8 +858,9 @@ namespace ngsbem
             continue;
           }
         double correction =
-          formula == AnalyticTriangleFormula::laplace_grad_sl ?
-          grad_correction(term.kernel_comp) : scalar_correction;
+          formula == AnalyticTriangleFormula::laplace_grad_sl ? grad_correction(term.kernel_comp) :
+          formula == AnalyticTriangleFormula::lame_sl ? lame_correction(term.kernel_comp) :
+          scalar_correction;
         result(term.test_comp) += term.fac * correction * vals(term.trial_comp);
       }
   }

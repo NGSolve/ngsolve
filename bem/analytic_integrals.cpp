@@ -224,4 +224,47 @@ namespace ngsbem
     n /= L2Norm(n);
     return LaplaceDL_PolygonOriented(vertices, x, n, reverse);
   }
+
+
+  /*
+    int_P d d^T / (4 pi r^3) dS_y,  d = x-y = h n + rho,  rho = xp-y in the plane.
+    rho/r^3 is the tangential gradient of 1/r in y, so integration by parts gives edge integrals:
+      int rho/r^3 = sum_e nu_e int_e 1/r,   int rho rho^T/r^3 = sum_e int_e rho nu_e^T/r + P int 1/r
+    with nu_e the outward conormal and P = I - n n^T. On edge e, rho = rho_perp - s tau, r^2 = c^2 + s^2.
+  */
+  Mat<3,3> LaplaceDyadSL_Polygon (FlatArray<Vec<3>> vertices, Vec<3> x)
+  {
+    Vec<3> n = Cross(vertices[1]-vertices[0], vertices[2]-vertices[0]);
+    n /= L2Norm(n);
+    double h = InnerProduct(x-vertices[0], n);
+    Vec<3> xp = x - h*n;
+
+    Vec<3> J { 0.0, 0.0, 0.0 };
+    Mat<3,3> B = 0.0;
+    for (size_t i = 0; i < vertices.Size(); i++)
+      {
+        Vec<3> p = vertices[i];
+        Vec<3> q = vertices[(i+1)%vertices.Size()];
+        double l = L2Norm(q-p);
+        Vec<3> tau = (1/l) * (q-p);
+        Vec<3> nu = Cross(tau, n);
+        double s0 = -InnerProduct(xp-p, tau);
+        double s1 = s0 + l;
+        Vec<3> rho_perp = xp - p + s0*tau;
+        double c2 = h*h + L2Norm2(rho_perp);
+        double c = sqrt(c2);
+        // int_e 1/r, dropped where c = 0 since there it only multiplies h = 0 and rho_perp = 0
+        double e0 = c2 > 0 ? log_r_plus_x(s1, c, 0) - log_r_plus_x(s0, c, 0) : 0;
+        // int_e s/r
+        double e1 = l * (s0+s1) / (sqrt(s0*s0+c2) + sqrt(s1*s1+c2));
+        J += e0 * nu;
+        B += (e0*rho_perp - e1*tau) * Trans(nu);
+      }
+
+    Mat<3,3> nn = n * Trans(n);
+    Mat<3,3> nJ = n * Trans(J);
+    // LaplaceDL_Polygon with source normal n is h/(4 pi) int 1/r^3
+    return h*LaplaceDL_Polygon(vertices, x, n) * nn + h/(4*M_PI) * (nJ + Trans(nJ))
+      + 1/(4*M_PI) * B + LaplaceSL_Polygon(vertices, x) * (Id<3>() - nn);
+  }
 }

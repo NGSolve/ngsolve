@@ -479,6 +479,8 @@ namespace ngsbem
     typedef double value_type;
     static string Name() { return "LameSL"; }
     static auto Shape() { return IVec<2>(3,3); }
+    static constexpr AnalyticTriangleFormula analytic_triangle_formula =
+      AnalyticTriangleFormula::lame_sl;
 
     LameSLKernel (const LameSLKernel&) = default;
     LameSLKernel (LameSLKernel&&) = default;
@@ -504,6 +506,8 @@ namespace ngsbem
     }
 
     Array<KernelTerm> terms;
+
+    double GetLameAlpha() const { return alpha; }
 
     template <typename T>
     auto Evaluate (Vec<3,T> x, Vec<3,T> y, Vec<3,T> nx, Vec<3,T> ny) const
