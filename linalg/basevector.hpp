@@ -732,7 +732,7 @@ namespace ngla
 
 
   template <class SCAL>
-  class NGS_DLL_HEADER S_BaseVector : virtual public BaseVector
+  class NGS_DLL_HEADER S_BaseVector : public BaseVector
   {
   public:
     S_BaseVector () throw () { scaltype = SCAL(0); }

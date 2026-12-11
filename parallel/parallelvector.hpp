@@ -14,7 +14,8 @@
 namespace ngla
 {
   
-  class NGS_DLL_HEADER ParallelBaseVector : virtual public BaseVector
+  // parallel part of a distributed vector, T_ParallelBaseVector<BASE> combines it with a BaseVector
+  class NGS_DLL_HEADER ParallelBaseVector
   {
   protected:
     mutable PARALLEL_STATUS status;
@@ -27,13 +28,8 @@ namespace ngla
   public:
     ParallelBaseVector ()
     { ; }
-
-    template <typename T> 
-    BaseVector & operator= (const VVecExpr<T> & v)
-    {
-      v.AssignTo (1.0, *this);
-      return *this;
-    }
+    virtual ~ParallelBaseVector ()
+    { ; }
 
     virtual PARALLEL_STATUS Status () const { return status; }
 
@@ -41,17 +37,6 @@ namespace ngla
     {
       status = astatus;
     }
-
-    virtual PARALLEL_STATUS GetParallelStatus () const override { return Status(); }
-    virtual void SetParallelStatus (PARALLEL_STATUS stat) const override { SetStatus (stat); }
-    virtual optional<NgMPI_Comm> GetCommunicator() const override
-    {
-      if (paralleldofs)
-        return paralleldofs->GetCommunicator();
-      else
-        return nullopt;
-    }
-
 
     virtual shared_ptr<ParallelDofs> GetParallelDofs () const
     {
@@ -62,44 +47,70 @@ namespace ngla
     {
       return (this->Status() != NOT_PARALLEL);
     }
-    
-    virtual BaseVector & SetScalar (double scal) override;
-    virtual BaseVector & SetScalar (Complex scal) override;
-    virtual void SetZero () override;
-    
-    virtual BaseVector & Set (double scal, const BaseVector & v) override;
-    virtual BaseVector & Set (Complex scal, const BaseVector & v) override;
-
-    virtual BaseVector & Add (double scal, const BaseVector & v) override;
-    virtual BaseVector & Add (Complex scal, const BaseVector & v) override;
 
     void PrintStatus ( ostream & ost ) const;
 
-    virtual shared_ptr<BaseVector> GetLocalVector () const override
-    { return local_vec; }
-    
-    virtual void Cumulate () const override; 
-    
-    virtual void Distribute() const override = 0;
-    // { cerr << "ERROR -- Distribute called for BaseVector, is not parallel" << endl; }
-    
-    virtual NgMPI_Request ISend ( int dest ) const;
-    // virtual void Send ( int dest ) const;
-    
+    virtual BaseVector & GetBaseVector () = 0;
+    virtual const BaseVector & GetBaseVector () const = 0;
+
+    // implemented by T_ParallelBaseVector
+    virtual shared_ptr<BaseVector> GetLocalVector () const = 0;
+    virtual void Cumulate () const = 0;
+    virtual void Distribute () const = 0;
+    virtual PARALLEL_STATUS GetParallelStatus () const = 0;
+    virtual void SetParallelStatus (PARALLEL_STATUS stat) const = 0;
+
+    virtual NgMPI_Request ISend ( int dest ) const = 0;
     virtual NgMPI_Request IRecvVec ( int dest ) = 0;
-    // { cerr << "ERROR -- IRecvVec called for BaseVector, is not parallel" << endl; }
-
-    // virtual void RecvVec ( int dest )
-    // { cerr << "ERROR -- IRecvVec called for BaseVector, is not parallel" << endl; }
-    
     virtual void AddRecvValues( int sender ) = 0;
-    // { cerr << "ERROR -- AddRecvValues called for BaseVector, is not parallel" << endl; }
-
     virtual void SetParallelDofs (shared_ptr<ParallelDofs> aparalleldofs) = 0;
-    // const Array<int> * procs = 0) = 0;
   };
 
 
+  template <class BASE>
+  class NGS_DLL_HEADER T_ParallelBaseVector : public BASE, public ParallelBaseVector
+  {
+  public:
+    using BASE::BASE;
+    using BASE::operator=;
+    using BASE::SetScalar;
+    using BASE::Set;
+    using BASE::Add;
+
+    BaseVector & GetBaseVector () override { return *this; }
+    const BaseVector & GetBaseVector () const override { return *this; }
+
+    PARALLEL_STATUS GetParallelStatus () const override { return Status(); }
+    void SetParallelStatus (PARALLEL_STATUS stat) const override { SetStatus (stat); }
+    optional<NgMPI_Comm> GetCommunicator() const override
+    {
+      if (paralleldofs)
+        return paralleldofs->GetCommunicator();
+      else
+        return nullopt;
+    }
+    shared_ptr<BaseVector> GetLocalVector () const override
+    { return local_vec; }
+
+    BaseVector & SetScalar (double scal) override;
+    BaseVector & SetScalar (Complex scal) override;
+    void SetZero () override;
+
+    BaseVector & Set (double scal, const BaseVector & v) override;
+    BaseVector & Set (Complex scal, const BaseVector & v) override;
+
+    BaseVector & Add (double scal, const BaseVector & v) override;
+    BaseVector & Add (Complex scal, const BaseVector & v) override;
+
+    void Cumulate () const override;
+    void Distribute () const override = 0;
+    NgMPI_Request ISend ( int dest ) const override;
+  };
+
+  extern template class T_ParallelBaseVector<BaseVector>;
+  extern template class T_ParallelBaseVector<S_BaseVectorPtr<double>>;
+  extern template class T_ParallelBaseVector<S_BaseVectorPtr<float>>;
+  extern template class T_ParallelBaseVector<S_BaseVectorPtr<Complex>>;
 
 
   inline ParallelBaseVector * dynamic_cast_ParallelBaseVector (BaseVector * x)
@@ -148,22 +159,7 @@ namespace ngla
 
   
   template <class SCAL>
-  class NGS_DLL_HEADER S_ParallelBaseVector 
-    : virtual public S_BaseVector<SCAL>, 
-      virtual public ParallelBaseVector
-  {
-  protected:
-    using S_BaseVector<SCAL>::InnerProduct;
-    virtual SCAL InnerProduct (const BaseVector & v2, bool conjugate = false) const override;
-    virtual BaseVector & SetScalar (double scal)
- override { return ParallelBaseVector::SetScalar(scal); }
-  };
-
-
-  template <class SCAL>
-  class NGS_DLL_HEADER S_ParallelBaseVectorPtr
-    : virtual public S_BaseVectorPtr<SCAL>, 
-      virtual public S_ParallelBaseVector<SCAL>
+  class NGS_DLL_HEADER S_ParallelBaseVectorPtr : public T_ParallelBaseVector<S_BaseVectorPtr<SCAL>>
   {
   protected:
     typedef SCAL TSCAL;
@@ -183,6 +179,9 @@ namespace ngla
     S_ParallelBaseVectorPtr (int as, int aes, shared_ptr<ParallelDofs> apd, PARALLEL_STATUS stat) throw();
 
     virtual ~S_ParallelBaseVectorPtr ();
+
+    using S_BaseVector<SCAL>::InnerProduct;
+    SCAL InnerProduct (const BaseVector & v2, bool conjugate = false) const override;
     virtual void SetParallelDofs (shared_ptr<ParallelDofs> aparalleldofs) override; 
 
     virtual void Distribute() const override;
@@ -223,15 +222,12 @@ namespace ngla
     [[deprecated("too much info, use ParallelVVector(pardofs) instead")]]
     explicit ParallelVVector (int as, shared_ptr<ParallelDofs> aparalleldofs,
 			      PARALLEL_STATUS astatus = CUMULATED)
-    : S_BaseVectorPtr<TSCAL> (as, ES), // VVector<T> (as), 
-	S_ParallelBaseVectorPtr<TSCAL> (as, ES, aparalleldofs, astatus)
+    : S_ParallelBaseVectorPtr<TSCAL> (as, ES, aparalleldofs, astatus)
     { local_vec = make_shared<VFlatVector<T>>(as, (T*)pdata); }
 
     explicit ParallelVVector (shared_ptr<ParallelDofs> aparalleldofs,
 			      PARALLEL_STATUS astatus = CUMULATED)
-      : S_BaseVectorPtr<TSCAL> (aparalleldofs->GetNDofLocal(), ES), 
-      // VVector<T> (aparalleldofs->GetNDofLocal()), 
-	S_ParallelBaseVectorPtr<TSCAL> (aparalleldofs->GetNDofLocal(), ES, aparalleldofs, astatus)
+      : S_ParallelBaseVectorPtr<TSCAL> (aparalleldofs->GetNDofLocal(), ES, aparalleldofs, astatus)
     { local_vec = make_shared<VFlatVector<T>>(aparalleldofs->GetNDofLocal(), (T*)pdata); }
 
 
@@ -241,8 +237,7 @@ namespace ngla
 
 
   template <typename T = double>
-  class ParallelVFlatVector : public VFlatVector<T>,
-			      public S_ParallelBaseVectorPtr<typename mat_traits<T>::TSCAL>
+  class ParallelVFlatVector : public S_ParallelBaseVectorPtr<typename mat_traits<T>::TSCAL>
   {
     typedef typename mat_traits<T>::TSCAL TSCAL;
     enum { ES = sizeof(T) / sizeof(TSCAL) };
@@ -254,15 +249,24 @@ namespace ngla
     explicit ParallelVFlatVector (int as, T * adata, 
 				  shared_ptr<ParallelDofs> aparalleldofs, 
 				  PARALLEL_STATUS astatus)
-    : S_BaseVectorPtr<TSCAL> (as, ES, adata),
-      VFlatVector<T> (as, adata),
-      S_ParallelBaseVectorPtr<TSCAL> (as, ES, aparalleldofs, astatus)
+    : S_ParallelBaseVectorPtr<TSCAL> (as, ES, (void*)adata, aparalleldofs, astatus)
     { local_vec = make_shared<VFlatVector<T>>(aparalleldofs->GetNDofLocal(), (T*)pdata); }
 
     explicit ParallelVFlatVector ()
-    : S_BaseVectorPtr<TSCAL> (0, ES, NULL),
-      S_ParallelBaseVectorPtr<TSCAL> (0, ES, NULL)
-    { local_vec = make_shared<VFlatVector<T>>(0, NULL); }
+    : S_ParallelBaseVectorPtr<TSCAL> (0, ES, nullptr, nullptr, NOT_PARALLEL)
+    { local_vec = make_shared<VFlatVector<T>>(0, nullptr); }
+
+    using BaseVector::FV;
+
+    FlatVector<T> FV () const throw()
+    {
+      return FlatVector<T> (this->size, (T*)this->pdata);
+    }
+
+    T & operator() (size_t i) const
+    {
+      return static_cast<T*> (static_cast<void*> (this->pdata))[i];
+    }
       
     virtual ~ParallelVFlatVector() throw()
     { ; }

@@ -5,17 +5,17 @@
 namespace ngla
 {
 
-  class ParallelRangeVector : public ParallelBaseVector
+  class ParallelRangeVector : public T_ParallelBaseVector<BaseVector>
   {
   protected:
     const ParallelBaseVector * orig;
     IntRange range;
   public:
     ParallelRangeVector (const ParallelBaseVector * aorig, IntRange arange)
-      : BaseVector(), ParallelBaseVector(), orig(aorig), range(arange)
+      : orig(aorig), range(arange)
     {
-      BaseVector::entrysize = aorig->EntrySize();
-      BaseVector::scaltype = aorig->GetScalarType();
+      BaseVector::entrysize = aorig->GetBaseVector().EntrySize();
+      BaseVector::scaltype = aorig->GetBaseVector().GetScalarType();
       this->size = range.Size();
       status = orig->GetParallelStatus();
       local_vec = orig->GetLocalVector()->Range(range);
@@ -27,10 +27,10 @@ namespace ngla
     { return orig->GetLocalVector()->Range(range).Memory(); }
 
     virtual int EntrySizeScal() const throw () override
-    { return orig->EntrySizeScal(); }
+    { return orig->GetBaseVector().EntrySizeScal(); }
 
     virtual bool IsComplex() const override
-    { return orig->IsComplex(); } 
+    { return orig->GetBaseVector().IsComplex(); }
 
     AutoVector Range (T_Range<size_t> range2) const override
     {
@@ -133,12 +133,13 @@ namespace ngla
 
 
   
-  BaseVector & ParallelBaseVector :: SetScalar (double scal)
+  template <class BASE>
+  BaseVector & T_ParallelBaseVector<BASE> :: SetScalar (double scal)
   {
-    if (IsComplex())
-      FV<Complex>() = scal;
+    if (this->IsComplex())
+      this->template FV<Complex>() = scal;
     else
-      FV<double>() = scal;
+      this->template FV<double>() = scal;
     if ( IsParallelVector() )
       this->SetStatus(CUMULATED);
     else
@@ -146,9 +147,10 @@ namespace ngla
     return *this;
   }
 
-  BaseVector & ParallelBaseVector :: SetScalar (Complex scal)
+  template <class BASE>
+  BaseVector & T_ParallelBaseVector<BASE> :: SetScalar (Complex scal)
   {
-    FV<Complex>() = scal;
+    this->template FV<Complex>() = scal;
     if ( IsParallelVector() )
       this->SetStatus(CUMULATED);
     else
@@ -156,14 +158,16 @@ namespace ngla
     return *this;
   }
 
-  void ParallelBaseVector :: SetZero ()
+  template <class BASE>
+  void T_ParallelBaseVector<BASE> :: SetZero ()
   {
     local_vec->SetZero();
   }
   
-  BaseVector & ParallelBaseVector :: Set (double scal, const BaseVector & v)
+  template <class BASE>
+  BaseVector & T_ParallelBaseVector<BASE> :: Set (double scal, const BaseVector & v)
   {
-    FV<double>() = scal * v.FV<double>();
+    this->template FV<double>() = scal * v.FV<double>();
     const ParallelBaseVector * parv = dynamic_cast_ParallelBaseVector (&v);
 
     if ( parv && parv->IsParallelVector() )
@@ -179,9 +183,10 @@ namespace ngla
     return *this;
   }
 
-  BaseVector & ParallelBaseVector :: Set (Complex scal, const BaseVector & v)
+  template <class BASE>
+  BaseVector & T_ParallelBaseVector<BASE> :: Set (Complex scal, const BaseVector & v)
   {
-    FV<Complex>() = scal * v.FV<Complex>();
+    this->template FV<Complex>() = scal * v.FV<Complex>();
     const ParallelBaseVector * parv = dynamic_cast_ParallelBaseVector (&v);
 
     if ( parv->IsParallelVector() )
@@ -193,7 +198,8 @@ namespace ngla
     return *this;
   }
     
-  BaseVector & ParallelBaseVector :: Add (double scal, const BaseVector & v)
+  template <class BASE>
+  BaseVector & T_ParallelBaseVector<BASE> :: Add (double scal, const BaseVector & v)
   {
     static Timer t("ParallelVector::Add"); RegionTimer reg(t);
     const ParallelBaseVector * parv = dynamic_cast_ParallelBaseVector (&v);
@@ -205,11 +211,12 @@ namespace ngla
         else 
 	  parv -> Cumulate();
       }
-    FV<double>() += scal * parv->FV<double>();
+    this->template FV<double>() += scal * parv->GetBaseVector().FV<double>();
     return *this;
   }
 
-  BaseVector & ParallelBaseVector :: Add (Complex scal, const BaseVector & v)
+  template <class BASE>
+  BaseVector & T_ParallelBaseVector<BASE> :: Add (Complex scal, const BaseVector & v)
   {
     const ParallelBaseVector * parv = dynamic_cast_ParallelBaseVector (&v);
 
@@ -221,7 +228,7 @@ namespace ngla
 	  parv->Cumulate();
       }
 
-    FV<Complex>() += scal * parv->FV<Complex>();
+    this->template FV<Complex>() += scal * parv->GetBaseVector().FV<Complex>();
     return *this;
   }
 
@@ -237,7 +244,8 @@ namespace ngla
   }
   
 
-  void ParallelBaseVector :: Cumulate () const
+  template <class BASE>
+  void T_ParallelBaseVector<BASE> :: Cumulate () const
   {
     static Timer t("ParallelVector - Cumulate");
     RegionTimer reg(t);
@@ -246,7 +254,7 @@ namespace ngla
     
     auto exprocs = paralleldofs->GetDistantProcs();
     
-    ParallelBaseVector * constvec = const_cast<ParallelBaseVector * > (this);
+    auto constvec = const_cast<T_ParallelBaseVector * > (this);
     sreqs.Reset();
     rreqs.Reset();
     
@@ -266,12 +274,13 @@ namespace ngla
   
 
 
-  NgMPI_Request ParallelBaseVector :: ISend ( int dest ) const
+  template <class BASE>
+  NgMPI_Request T_ParallelBaseVector<BASE> :: ISend ( int dest ) const
   {
     NG_MPI_Request request;
 #ifdef PARALLEL
     NG_MPI_Datatype mpi_t = this->paralleldofs->GetMPI_Type(dest);
-    NG_MPI_Isend( Memory(), 1, mpi_t, dest, NG_MPI_TAG_SOLVE, this->paralleldofs->GetCommunicator(), &request);
+    NG_MPI_Isend( this->Memory(), 1, mpi_t, dest, NG_MPI_TAG_SOLVE, this->paralleldofs->GetCommunicator(), &request);
 #endif
     return request;
   }
@@ -280,7 +289,7 @@ namespace ngla
 
 
   template <class SCAL>
-  SCAL S_ParallelBaseVector<SCAL> :: InnerProduct (const BaseVector & v2, bool conjugate) const
+  SCAL S_ParallelBaseVectorPtr<SCAL> :: InnerProduct (const BaseVector & v2, bool conjugate) const
   {
     static Timer t("ParallelVector - InnerProduct");
     RegionTimer reg(t);
@@ -289,7 +298,7 @@ namespace ngla
 
     // two distributed vectors -- cumulate one
     if ( this->Status() == parv2->Status() && this->Status() == DISTRIBUTED )
-      Cumulate();
+      this->Cumulate();
     
     // two cumulated vectors -- distribute one
     else if ( this->Status() == parv2->Status() && this->Status() == CUMULATED )
@@ -299,7 +308,7 @@ namespace ngla
           {
             static Timer t("masked ip"); RegionTimer reg(t);
             FlatVector<> me = this->template FV<double>();
-            FlatVector<> you = parv2->FV<double>();
+            FlatVector<> you = parv2->GetBaseVector().FV<double>();
             const BitArray & ba = const_cast<BitArray&>(paralleldofs->MasterDofs());
 	    SCAL localsum = MatKernelMaskedScalAB(me.Size(), me.Data(), 0, you.Data(), 0, ba);
 	    if ( this->Status() == NOT_PARALLEL && parv2->Status() == NOT_PARALLEL )
@@ -311,11 +320,11 @@ namespace ngla
             //     sum += me(i) * you(i);
             // return paralleldofs->GetCommunicator().AllReduce (sum, NG_MPI_SUM);
           }
-        Distribute();
+        this->Distribute();
       }
     
     SCAL localsum = ngbla::InnerProduct (this->FVScal(), 
-					 dynamic_cast<const S_BaseVector<SCAL>&>(*parv2).FVScal());
+					 dynamic_cast<const S_BaseVector<SCAL>&>(parv2->GetBaseVector()).FVScal());
 
     if ( this->Status() == NOT_PARALLEL && parv2->Status() == NOT_PARALLEL )
       return localsum;
@@ -327,21 +336,21 @@ namespace ngla
 
 
   template <>
-  Complex S_ParallelBaseVector<Complex> :: InnerProduct (const BaseVector & v2, bool conjugate) const
+  Complex S_ParallelBaseVectorPtr<Complex> :: InnerProduct (const BaseVector & v2, bool conjugate) const
   {
     const ParallelBaseVector * parv2 = dynamic_cast_ParallelBaseVector(&v2);
   
     // two distributed vectors -- cumulate one
     if (this->Status() == parv2->Status() && this->Status() == DISTRIBUTED )
-      Cumulate();
+      this->Cumulate();
 
     // two cumulated vectors -- distribute one
     else if ( this->Status() == parv2->Status() && this->Status() == CUMULATED )
-      Distribute();
+      this->Distribute();
 
     Complex localsum = conjugate ?
-      ngbla::InnerProduct (FV<Complex>(), Conj(dynamic_cast<const S_BaseVector<Complex>&>(*parv2).FV<Complex>())) :
-      ngbla::InnerProduct (FV<Complex>(), dynamic_cast<const S_BaseVector<Complex>&>(*parv2).FV<Complex>());
+      ngbla::InnerProduct (this->template FV<Complex>(), Conj(dynamic_cast<const S_BaseVector<Complex>&>(parv2->GetBaseVector()).FV<Complex>())) :
+      ngbla::InnerProduct (this->template FV<Complex>(), dynamic_cast<const S_BaseVector<Complex>&>(parv2->GetBaseVector()).FV<Complex>());
 
     // not parallel
     if ( this->Status() == NOT_PARALLEL && parv2->Status() == NOT_PARALLEL )
@@ -350,15 +359,17 @@ namespace ngla
     return paralleldofs->GetCommunicator().AllReduce (localsum, NG_MPI_SUM);
   }
 
-  template class S_ParallelBaseVector<double>;
-  template class S_ParallelBaseVector<Complex>;
+  template class T_ParallelBaseVector<BaseVector>;
+  template class T_ParallelBaseVector<S_BaseVectorPtr<double>>;
+  template class T_ParallelBaseVector<S_BaseVectorPtr<float>>;
+  template class T_ParallelBaseVector<S_BaseVectorPtr<Complex>>;
 
 
 
   /*
   template <class SCAL>
   S_ParallelBaseVectorPtr<SCAL> :: S_ParallelBaseVectorPtr (int as, int aes, void * adata) throw()
-    : S_BaseVectorPtr<SCAL> (as, aes, adata)
+    : T_ParallelBaseVector<S_BaseVectorPtr<SCAL>> (as, aes, adata)
   { 
     cout << "gibt's denn das ?" << endl;
     recvvalues = NULL;
@@ -371,7 +382,7 @@ namespace ngla
   S_ParallelBaseVectorPtr<SCAL> :: 
   S_ParallelBaseVectorPtr (int as, int aes, 
 			   shared_ptr<ParallelDofs> apd, PARALLEL_STATUS stat) throw()
-    : S_BaseVectorPtr<SCAL> (as, aes)
+    : T_ParallelBaseVector<S_BaseVectorPtr<SCAL>> (as, aes)
   { 
     // recvvalues = NULL;
     if ( apd != 0 )
@@ -392,7 +403,7 @@ namespace ngla
   S_ParallelBaseVectorPtr<SCAL> :: 
   S_ParallelBaseVectorPtr (int as, int aes, void * adata,
 			   shared_ptr<ParallelDofs> apd, PARALLEL_STATUS stat) throw()
-    : S_BaseVectorPtr<SCAL> (as, aes, adata)
+    : T_ParallelBaseVector<S_BaseVectorPtr<SCAL>> (as, aes, adata)
   { 
     // recvvalues = NULL;
     if ( apd != 0 )
