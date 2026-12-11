@@ -86,18 +86,23 @@ namespace ngsfmm
           singmp->CalcMPDeferred();
           regmp = t.iface.CreateLocalExpansion(t.c, t.r, params);
           ParallelFor (t.pts.Size(), [&](int i){
-            regmp->AddTarget(t.pts[i]);
+            regmp->AddTarget(t.pts[i], i);
           });
           regmp->CalcMP(singmp);
         }
 
       if (teval) teval->Start();
-      ParallelFor (t.pts.Size(), [&](int i) {
+      auto evaluate = [&](int i) {
         if (regmp)
           t.iface.EvaluateMP(*regmp, t.pts[i], t.nv[i], y.Row(i));
         if (params.device_targets)
           t.iface.AddDeviceTargetValue (FlatVector<Complex>(nout, &values[i*nout]), t.pts[i], t.nv[i], y.Row(i));
-      }, TasksPerThread(10));
+      };
+      // with a host tree leaf by leaf, for locality
+      if (regmp)
+        regmp->ParallelForTargets(evaluate);
+      else
+        ParallelFor (t.pts.Size(), evaluate, TasksPerThread(10));
       if (teval) teval->Stop();
     }
   }
@@ -168,7 +173,7 @@ namespace ngsfmm
 
     auto regmp = target->CreateLocalExpansion(cy, ry, fmm_params);
     for (size_t i = 0; i < ypts.Size(); i++)
-      regmp->AddTarget(ypts[i]);
+      regmp->AddTarget(ypts[i], i);
 
     FMMOperatorInfo info;
     // before CollectM2LStatistics drops the expansions of empty source leaves, whose pool rows stay allocated
