@@ -319,6 +319,7 @@ namespace ngla
       invdiag(ablocktable->Size())
   {
     static Timer t("BlockJacobiPrecond ctor"); RegionTimer reg(t);
+    this->is_complex = is_same_v<typename mat_traits<TM>::TSCAL, Complex>;
     static Timer tinv("BlockJacobiPrecond ctor inv");
     static Timer tget("BlockJacobiPrecond ctor get");
     static Timer tprep("BlockJacobiPrecond ctor prep");
@@ -880,6 +881,7 @@ namespace ngla
     : BaseBlockJacobiPrecond(ablocktable), mat(amat)
   {
     static Timer t("BlockJacobiPrecondSymmetric ctor"); RegionTimer reg(t);    
+    this->is_complex = is_same_v<typename mat_traits<TM>::TSCAL, Complex>;
     cout << IM(3) << "symmetric BlockJacobi Preconditioner 2, constructor called, #blocks = " << blocktable->Size() << endl;
 
     lowmem = false;
