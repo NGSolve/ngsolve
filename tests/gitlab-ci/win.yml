@@ -3,6 +3,8 @@
     - windows
     - pip
   stage: build
+  variables:
+    UV_CACHE_DIR: 'C:\tools\uv-cache\$CI_PROJECT_PATH_SLUG-$CI_CONCURRENT_PROJECT_ID'
   script:
     - |
         ./tests/gitlab-ci/win/set_vars.ps1
