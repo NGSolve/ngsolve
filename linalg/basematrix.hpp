@@ -251,7 +251,7 @@ namespace ngla
 
   /// specifies the scalar type.
   template <typename SCAL>
-  class NGS_DLL_HEADER S_BaseMatrix : virtual public BaseMatrix
+  class NGS_DLL_HEADER S_BaseMatrix : public BaseMatrix
   {
   public:
     S_BaseMatrix () = default;
@@ -261,7 +261,7 @@ namespace ngla
 
   // specifies the scalar type Complex.
   template <>
-  class S_BaseMatrix<Complex> : virtual public BaseMatrix
+  class S_BaseMatrix<Complex> : public BaseMatrix
   {
   public:
     ///

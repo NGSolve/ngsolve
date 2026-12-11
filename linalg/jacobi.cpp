@@ -46,6 +46,7 @@ namespace ngla
       height(amat->Height())
   {
     static Timer t("Jacobiprecond::ctor"); RegionTimer r(t);
+    this->is_complex = is_same_v<typename mat_traits<TM>::TSCAL, Complex>;
     SetParallelDofs (mat->GetParallelDofs());
 
     invdiag.SetSize (height); 

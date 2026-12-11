@@ -18,7 +18,7 @@ namespace ngla
      for scalar, block and system matrices
   */
   
-  class BaseMSMPrecond : virtual public BaseMatrix
+  class BaseMSMPrecond : public BaseMatrix
   {
   public:
     virtual void Smooth (BaseVector & x, const BaseVector & b, int steps = 1) const = 0;
@@ -45,7 +45,7 @@ namespace ngla
   };
 
 
-  class SymmetricGaussSeidelPrecond : virtual public BaseMatrix
+  class SymmetricGaussSeidelPrecond : public BaseMatrix
   {
     shared_ptr<BaseJacobiPrecond> jac;
   public:
@@ -62,8 +62,7 @@ namespace ngla
   
   /// A Jaboci preconditioner for general sparse matrices
   template <class TM>
-  class JacobiPrecond : public BaseJacobiPrecond,
-			public S_BaseMatrix<typename mat_traits<TM>::TSCAL>
+  class JacobiPrecond : public BaseJacobiPrecond
   {
   protected:
     shared_ptr<SparseMatrix<TM>> mat;

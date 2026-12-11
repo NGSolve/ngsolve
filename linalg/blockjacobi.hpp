@@ -88,7 +88,7 @@ namespace ngla
   };
 
 
-  class SymmetricBlockGaussSeidelPrecond : virtual public BaseMatrix
+  class SymmetricBlockGaussSeidelPrecond : public BaseMatrix
   {
     shared_ptr<BaseBlockJacobiPrecond> jac;
   public:
@@ -124,8 +124,7 @@ namespace ngla
      The blocks are specified by a table container
   */
   template <class TM>
-  class  NGS_DLL_HEADER BlockJacobiPrecond : public BaseBlockJacobiPrecond,
-                                             public S_BaseMatrix<typename mat_traits<TM>::TSCAL>
+  class  NGS_DLL_HEADER BlockJacobiPrecond : public BaseBlockJacobiPrecond
   {
   protected:
     /// a reference to the matrix
@@ -223,9 +222,7 @@ namespace ngla
 
   ///
   template <class TM>
-  class BlockJacobiPrecondSymmetric : 
-    public BaseBlockJacobiPrecond,
-    public S_BaseMatrix<typename mat_traits<TM>::TSCAL>
+  class BlockJacobiPrecondSymmetric : public BaseBlockJacobiPrecond
   {
   protected:
     shared_ptr<const SparseMatrixSymmetric<TM>> mat;
