@@ -854,13 +854,19 @@ namespace ngla
   template <typename T>  
   void BaseMatrixFromMatrix<T> :: MultAdd (double s, const BaseVector & x, BaseVector & y) const
   {
-    y.FV<T>() += s * mat * x.FV<T>();    
+    if (y.IsComplex())
+      MultAdd (Complex(s), x, y);
+    else
+      y.FV<T>() += s * mat * x.FV<T>();
   }
 
   template <typename T>    
   void BaseMatrixFromMatrix<T> :: MultTransAdd (double s, const BaseVector & x, BaseVector & y) const
   {
-    y.FV<T>() += s * Trans(mat) * x.FV<T>();
+    if (y.IsComplex())
+      MultTransAdd (Complex(s), x, y);
+    else
+      y.FV<T>() += s * Trans(mat) * x.FV<T>();
   }
 
   template <typename T>  
