@@ -14,7 +14,7 @@ namespace ngla
 
 
   template <typename TSCAL = double> 
-  class NGS_DLL_HEADER S_BaseVectorPtr : virtual public S_BaseVector<TSCAL>
+  class NGS_DLL_HEADER S_BaseVectorPtr : public S_BaseVector<TSCAL>
   {
   protected:
     TSCAL * pdata;
@@ -107,7 +107,7 @@ namespace ngla
      A specific vector based on Vector.
   */
   template <typename T = double>
-  class VFlatVector :  virtual public S_BaseVectorPtr<typename mat_traits<T>::TSCAL>
+  class VFlatVector : public S_BaseVectorPtr<typename mat_traits<T>::TSCAL>
   {
   public:
     typedef typename mat_traits<T>::TSCAL TSCAL;
@@ -159,7 +159,7 @@ namespace ngla
      A specific vector based on Vector.
   */
   template <typename T = double> 
-  class VVector : virtual public S_BaseVectorPtr<typename mat_traits<T>::TSCAL>
+  class VVector : public S_BaseVectorPtr<typename mat_traits<T>::TSCAL>
   {
   public:
     typedef typename mat_traits<T>::TSCAL TSCAL;
