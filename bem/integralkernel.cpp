@@ -28,6 +28,13 @@ namespace ngsbem
       else
         return 0;
     }
+    double GetLameAlpha() const override
+    {
+      if constexpr (requires { kernel.GetLameAlpha(); })
+        return kernel.GetLameAlpha();
+      else
+        return 0;
+    }
     const BaseFMMInterface & Source() const override { return kernel.source; }
     const BaseFMMInterface & Target() const override { return kernel.target; }
 

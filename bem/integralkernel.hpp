@@ -25,7 +25,8 @@ namespace ngsbem
     laplace_sl,
     laplace_dl,
     laplace_grad_sl,
-    helmholtz_cf      // Laplace DL - i kappa Laplace SL
+    helmholtz_cf,     // Laplace DL - i kappa Laplace SL
+    lame_sl           // alpha / (4 pi r) * (1, d d^T / r^2), d = x-y
   };
 
   // Keep element assembly independent of the kernel and FMM coefficient types.
@@ -65,6 +66,7 @@ namespace ngsbem
                                                          Array<Vec<3>> xnv, Array<Vec<3>> ynv,
                                                          const FMM_Parameters & params) const = 0;
     virtual Complex GetKappa() const { return 0; }
+    virtual double GetLameAlpha() const { return 0; }
   };
 
   template <typename KERNEL>
