@@ -1816,7 +1816,7 @@ namespace ngsfmm
       Array<double> group_thetas;
       for (auto & record : recording)
         {
-          bool len_changed = fabs(record.len - current_len) > 1e-8;
+          bool len_changed = fabs(record.len - current_len) > 1e-8 * record.len;
           bool theta_changed = fabs(record.theta - current_theta) > 1e-8;
           if ((len_changed || theta_changed) && current_batch.Size() > 0) {
             batch_group.Append(current_batch);

@@ -48,6 +48,7 @@ namespace ngsbem
       factor->Evaluate (mip, factorx.AsVector());
 
       IntRange used = diffop->UsedDofs(fel);
+      mat.Rows(dims[0]).Cols(fel.GetNDof()) = 0.0;
       mat.Cols(used) = factorx * hmat.Cols(used);
     }
     

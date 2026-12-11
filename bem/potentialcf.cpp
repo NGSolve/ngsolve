@@ -902,6 +902,18 @@ namespace ngsbem
     static Timer t("ngbem evaluate potential (ip)"); RegionTimer reg(t);
     LocalHeap & lh = TLHeap();
     HeapReset hr(lh);
+    if constexpr (!std::is_same<TSCAL,T>())
+      {
+        if constexpr (std::is_same<TSCAL,Complex>())
+          throw Exception("PotentialCF: real evaluation of a complex potential");
+        else
+          {
+            FlatVector<TSCAL> real_result(Dimension(), lh);
+            T_Evaluate(mip, real_result);
+            result = real_result;
+            return;
+          }
+      }
     auto space = this->gf->GetFESpace();
     auto mesh = space->GetMeshAccess();
     auto formula = kernel->GetAnalyticTriangleFormula();
@@ -964,6 +976,14 @@ namespace ngsbem
   void PotentialCF<TSCAL> :: T_Evaluate(const BaseMappedIntegrationRule & bmir,
                                          BareSliceMatrix<T> result) const
   {
+    if constexpr (std::is_same<TSCAL,double>() && !std::is_same<TSCAL,T>())
+      {
+        Matrix<TSCAL> real_result(bmir.Size(), Dimension());
+        T_Evaluate(bmir, BareSliceMatrix<TSCAL>(real_result));
+        result.AddSize(bmir.Size(), Dimension()) = real_result;
+        return;
+      }
+
     if constexpr (std::is_same<TSCAL,T>())
       if (local_expansion)
         {
