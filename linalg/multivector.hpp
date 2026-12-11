@@ -260,7 +260,7 @@ namespace ngla {
     size_t Size() const override { return mat.Width(); } // vec->Size(); }
     shared_ptr<BaseVector> CreateVector() const override
     {
-      return vec->RefVec()->CreateVector();
+      return CreateBaseVector (vec->RefVec()->GetFormat().Promote(T(0)));
     }
       
     void CalcComponent(size_t nr, BaseVector & bv) const override
