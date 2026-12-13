@@ -773,7 +773,7 @@ namespace ngfem
     HeapReset hr(lh);
     FlatMatrix<double,ColMajor> mat1(diffop->Dim(), fel.GetNDof(), lh);
     diffop->CalcMatrix (fel, mip, mat1, lh);
-    mat.AddSize(Dim(), fel.GetNDof()) = 0;
+    mat.AddSize(Dim(), dim * fel.GetNDof()) = 0;
     
     if (comp == -1)
       for (int i = 0; i < mat1.Height(); i++)
