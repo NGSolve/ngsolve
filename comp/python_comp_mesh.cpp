@@ -1059,12 +1059,12 @@ The value None leaves the region undefined, also if a default is given.
 >>> penalty = mesh.BoundaryCF({ "top" : 1e6 }, default=0)
 will create a CF being 1e6 on the top boundary and 0. elsewhere.
 )delimiter")
-    .def("LocalHCF", [](MeshAccess& self) -> shared_ptr<CoefficientFunction>
+    .def("LocalHCF", [](MeshAccess& self, int layer) -> shared_ptr<CoefficientFunction>
             {
               if (!self.GetNetgenMesh()->LocalHFunctionGenerated())
                 throw Exception ("LocalHCF: mesh has no local mesh-size function");
-              return make_shared<LocalHCF>( self.GetNetgenMesh()->GetLocalH() );
-            })
+              return make_shared<LocalHCF>( self.GetNetgenMesh()->GetLocalH(layer) );
+            }, py::arg("layer")=1)
     .def("GeoParamCF", [](shared_ptr<MeshAccess> self) -> shared_ptr<CoefficientFunction>
             {
               return make_shared<GeoParamCF>( self );
