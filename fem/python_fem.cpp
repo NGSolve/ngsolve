@@ -1652,6 +1652,8 @@ allow_fail : bool
            auto evaluate = [&] (auto & vals)
              {
                typedef std::remove_reference_t<decltype(vals[0])> TSCAL;
+               {
+               py::gil_scoped_release release;
                ParallelForRange(Range(npoints), [&](IntRange r)
                            {
                              LocalHeapMem<50000> lh("CF evaluate");
@@ -1697,6 +1699,7 @@ allow_fail : bool
                                    }
                                }
                            });
+               }
                return MoveToNumpyArray(vals);
              };
 
