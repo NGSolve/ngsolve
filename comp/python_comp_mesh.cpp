@@ -1237,6 +1237,16 @@ will create a CF being 1e6 on the top boundary and 0. elsewhere.
          -> py::array_t<MeshPoint>
                              {
                                Array<MeshPoint> points;
+                               // read only: operator[] would insert from the parallel jobs
+                               IntegrationRule no_rule;
+                               auto rule_of = [&] (ngfem::ELEMENT_TYPE et) -> const IntegrationRule &
+                               {
+                                 auto it = rules.find(et);
+                                 return it == rules.end() ? no_rule : it->second;
+                               };
+                               {
+                               py::gil_scoped_release release;
+                               [&] {
                                if(element_boundary != VOL)
                                  {
                                    Region reg = get_if<Region>(&vb_or_reg) ? *get_if<Region>(&vb_or_reg) : Region(self->shared_from_this(), *get_if<VorB>(&vb_or_reg), true);
@@ -1247,7 +1257,7 @@ will create a CF being 1e6 on the top boundary and 0. elsewhere.
                                           Facet2ElementTrafo trafo(el.GetType(), el.Vertices());
                                           for(int fnr : Range(el.Facets()))
                                             {
-                                              for(const auto& p : rules[self->GetFacetType(el.Facets()[fnr])] )
+                                              for(const auto& p : rule_of(self->GetFacetType(el.Facets()[fnr])) )
                                                 {
                                                   IntegrationPoint ipfac(p(0), p(1), p(2));
                                                   auto ipvol = trafo(fnr, ipfac);
@@ -1256,7 +1266,7 @@ will create a CF being 1e6 on the top boundary and 0. elsewhere.
                                             }
                                         }
                                     }
-                                   return MoveToNumpyArray(points);
+                                   return;
                                }
 
                                if (auto vb = get_if<VorB>(&vb_or_reg); vb)
@@ -1269,7 +1279,7 @@ will create a CF being 1e6 on the top boundary and 0. elsewhere.
                                                 size_t mycnt = 0;
                                                 auto myrange = Range(self->GetNE(*vb)).Split (ti.task_nr, ti.ntasks);
                                                 for (size_t nr : myrange)
-                                                  mycnt += rules[self->GetElType( { *vb, nr })].Size();
+                                                  mycnt += rule_of(self->GetElType( { *vb, nr })).Size();
                                                 cnt[ti.task_nr] = mycnt;
                                               }, nt);
                                  size_t totcnt = 0;
@@ -1286,7 +1296,7 @@ will create a CF being 1e6 on the top boundary and 0. elsewhere.
                                                 size_t i = cnt[ti.task_nr];
                                                 auto myrange = Range(self->GetNE(*vb)).Split (ti.task_nr, ti.ntasks);
                                                 for (size_t nr : myrange)
-                                                  for(const auto& p : rules[self->GetElType( { *vb, nr })])
+                                                  for(const auto& p : rule_of(self->GetElType( { *vb, nr })))
                                                     points[i++] = {p(0), p(1), p(2), self, *vb, int(nr)};
                                               }, nt);
                                  
@@ -1303,8 +1313,10 @@ will create a CF being 1e6 on the top boundary and 0. elsewhere.
                                {
                                  for(auto el : self->Elements(reg->VB()))
                                    if (reg->Mask().Test(el.GetIndex()))
-                                     for(const auto& p : rules[el.GetType()])
+                                     for(const auto& p : rule_of(el.GetType()))
                                        points.Append({p(0), p(1), p(2), self, reg->VB(), int(el.Nr())});
+                               }
+                               }();
                                }
                                return MoveToNumpyArray(points);
                              }, py::arg("rules"), py::arg("vb_or_reg"), py::arg("element_boundary")=VOL)
