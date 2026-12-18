@@ -1212,7 +1212,8 @@ will create a CF being 1e6 on the top boundary and 0. elsewhere.
          -> py::array_t<MeshPoint>
                              {
                                Array<MeshPoint> points;
-
+                               {
+                               py::gil_scoped_release release;
                                if (auto vb = get_if<VorB>(&vb_or_reg); vb)
                                {
                                  points.SetAllocSize(self->Elements(*vb).Size() * rule.Size());
@@ -1228,7 +1229,7 @@ will create a CF being 1e6 on the top boundary and 0. elsewhere.
                                      for(const auto& p : rule)
                                        points.Append({p(0), p(1), p(2), self, reg->VB(), int(el.Nr())});
                                }
-
+                               }
                                return MoveToNumpyArray(points);
                              })
     .def("MapToAllElements", [](MeshAccess* self, std::map<ngfem::ELEMENT_TYPE, IntegrationRule> rules, std::variant<VorB, Region> vb_or_reg,
