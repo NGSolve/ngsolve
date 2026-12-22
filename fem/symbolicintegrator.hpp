@@ -565,8 +565,6 @@ public:
     bool elementwise_constant;
 
     int trial_difforder, test_difforder;
-    // integration order from the coupled trial/test proxy pairs, includes bonus_intorder
-    NGS_DLL_HEADER int IntOrder (const FiniteElement & fel_trial, const FiniteElement & fel_test) const;
     bool is_symmetric;
     bool has_interpolate; // is there an interpolate in the expression tree ? 
     shared_ptr<BilinearFormIntegrator> linearization;
@@ -575,6 +573,8 @@ public:
     void LinearizedProxyValues (int l1, int k1, const SIMD_BaseMappedIntegrationRule & mir, ProxyUserData & ud,
                                 FlatMatrix<SIMD<double>> proxyvalues, LocalHeap & lh) const;
   public:
+    // integration order from the coupled trial/test proxy pairs, includes bonus_intorder
+    NGS_DLL_HEADER int IntOrder (const FiniteElement & fel_trial, const FiniteElement & fel_test) const;
     NGS_DLL_HEADER SymbolicBilinearFormIntegrator (shared_ptr<CoefficientFunction> acf, VorB avb,
                                                    VorB aelement_boundary);
 
@@ -931,6 +931,8 @@ public:
     Matrix<bool> hess_nonzeros;         // as nonzeros, exact where ddcf is available
     Matrix<bool> hess_nonzeros_proxies;
     Array<shared_ptr<CoefficientFunction>> dcf, ddcf;
+
+    NGS_DLL_HEADER virtual int IntOrder (const FiniteElement & fel) const;
 
     void EnergyGradient (int i, const SIMD_BaseMappedIntegrationRule & mir, ProxyUserData & ud,
                          FlatMatrix<SIMD<double>> grad, LocalHeap & lh) const;
