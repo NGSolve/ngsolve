@@ -189,7 +189,16 @@ void ExportSparseMatrix(py::module m)
                     << "val.size = " << values.Size() << endl
                     << "colind.size = " << colind.Size() << endl;
              }
-           return py::make_tuple (svalues, colind, first); 
+           if constexpr (is_same_v<TSCAL, float>)
+             {
+               // FlatVector<float> has no Python binding. Keep the matrix alive
+               // for each NumPy view, including separately retained indices.
+               auto owner = py::cast(sp);
+               return py::make_tuple(py::array_t<float>(svalues.Size(), svalues.Addr(0), owner),
+                                     py::array_t<int>(colind.Size(), colind.Data(), owner),
+                                     py::array_t<size_t>(first.Size(), first.Data(), owner));
+             }
+           return py::make_tuple (svalues, colind, first);
          },
          py::return_value_policy::reference_internal)
 
