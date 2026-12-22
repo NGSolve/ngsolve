@@ -12,7 +12,6 @@ bool IsMatrixSymmetric(shared_ptr<const BaseSparseMatrix> mat, double tol)
     if(mat->Height() != mat->Width())
         return false;
 
-    auto p_mat = dynamic_pointer_cast<const MatrixGraph>(mat);
     auto p_real = dynamic_pointer_cast<const SparseMatrix<double>>(mat);
     auto p_complex = dynamic_pointer_cast<const SparseMatrix<Complex>>(mat);
 
@@ -24,8 +23,10 @@ bool IsMatrixSymmetric(shared_ptr<const BaseSparseMatrix> mat, double tol)
         return diff <= tol * std::max(1.0, std::max(std::abs(a), std::abs(b)));
     };
 
-    auto is_complex = p_complex != nullptr;
-    // size_t nze = mat->NZE();
+    // Symmetric storage represents the other triangle implicitly.
+    if(dynamic_cast<const SparseMatrixSymmetric<double>*>(mat.get()) ||
+       dynamic_cast<const SparseMatrixSymmetric<Complex>*>(mat.get()))
+        return true;
 
     auto first = mat->GetFirstArray();
     auto cols = mat->GetColIndices();
@@ -37,13 +38,10 @@ bool IsMatrixSymmetric(shared_ptr<const BaseSparseMatrix> mat, double tol)
             auto icol = cols[i];
             if(icol == irow)
                 continue;
-            auto pos_symm = mat->GetPosition(icol, irow);
-            if(pos_symm < 0)
+            // Const sparse access returns zero for a missing transpose entry.
+            if(p_complex && !is_close(p_complex->GetValues()[i], (*p_complex)(icol, irow)))
                 return false;
-
-            if(is_complex && !is_close(p_complex->GetValues()[i], p_complex->GetValues()[pos_symm]))
-                return false;
-            if(!is_complex && !is_close(p_real->GetValues()[i], p_real->GetValues()[pos_symm]))
+            if(p_real && !is_close(p_real->GetValues()[i], (*p_real)(icol, irow)))
                 return false;
         }
     }
