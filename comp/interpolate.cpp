@@ -114,6 +114,11 @@ namespace ngcomp
       fes[tid] = afe;
       elvecs[tid] = aelvec;
     }
+
+    const FiniteElement & GetFE () const
+    {
+      return *fes[TaskManager::GetThreadId()];
+    }
     
     template <typename MIR, typename T, ORDERING ORD>
     void T_Evaluate (const MIR & mir, BareSliceMatrix<T,ORD> values) const
@@ -443,6 +448,30 @@ namespace ngcomp
   
 
 
+  // Differentiate the discrete mixed moments with the same quadrature
+  // used to evaluate them, including on element boundaries.
+  class InterpolationMomentEnergy : public SymbolicEnergy
+  {
+    shared_ptr<FECoefficientFunction> dual;
+    shared_ptr<SymbolicBilinearFormIntegrator> moment;
+    bool testfunction;
+
+    int IntOrder (const FiniteElement & fel) const override
+    {
+      const auto & target = dual->GetFE();
+      return testfunction ? moment->IntOrder(target, fel)
+                          : moment->IntOrder(fel, target);
+    }
+
+  public:
+    InterpolationMomentEnergy (shared_ptr<FECoefficientFunction> adual,
+                               shared_ptr<CoefficientFunction> func,
+                               shared_ptr<SymbolicBilinearFormIntegrator> amoment,
+                               bool atestfunction)
+      : SymbolicEnergy(InnerProduct(adual, func), amoment->VB(), amoment->ElementVB()),
+        dual(adual), moment(amoment), testfunction(atestfunction) { }
+  };
+
   class InterpolateDiffOp : public DifferentialOperator
   {
     shared_ptr<CoefficientFunction> func;
@@ -548,8 +577,7 @@ namespace ngcomp
 	  else
 	    m3_bli.Append(bfi2);
 
-          hessian_bfi += make_shared<SymbolicEnergy> (InnerProduct(dual_fecf, func),
-                                                      vb, element_vb);
+          hessian_bfi += make_shared<InterpolationMomentEnergy> (dual_fecf, func, bfi2, testfunction);
 	}
     }
 
