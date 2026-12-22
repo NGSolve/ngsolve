@@ -758,6 +758,118 @@ namespace ngla
           }
   }
   
+  namespace
+  {
+    template <typename T, typename FUNC>
+    void VisitSparseBlock (const S_BaseSparseMatrix<T> & block,
+                           size_t row_offset, size_t col_offset, FUNC emit)
+    {
+      auto [eh, ew] = block.EntrySizes();
+      bool symmetric = block.IsSymmetricStorage();
+      for (size_t r : Range(block.Height()))
+        {
+          auto indices = block.GetRowIndices(r);
+          for (int k : Range(indices.Size()))
+            {
+              int c = indices[k];
+              if (c < 0) continue;
+              auto value = block.GetRowValueMat(r, k);
+              for (int a : Range(eh))
+                for (int b : Range(ew))
+                  {
+                    emit(row_offset+r*eh+a, col_offset+c*ew+b, value(a,b));
+                    if (symmetric && r != size_t(c))
+                      emit(row_offset+c*ew+b, col_offset+r*eh+a, value(a,b));
+                  }
+            }
+        }
+    }
+  }
+
+  shared_ptr<BaseSparseMatrix> BlockMatrix :: CreateSparseMatrix() const
+  {
+    Array<Array<shared_ptr<BaseSparseMatrix>>> blocks(h);
+    Array<size_t> rows(h+1), cols(w+1);
+    bool complex_entries = false, complex_vectors = false;
+    constexpr size_t max_size = numeric_limits<int>::max();
+
+    // Each block row/column has a common *scalar* size, including for
+    // vector-valued finite elements and recursively materialized blocks.
+    auto set_size = [=] (size_t & size, size_t n, int dim)
+      {
+        if (dim <= 0 || n > max_size/dim)
+          throw Exception("BlockMatrix::CreateSparseMatrix: invalid block size");
+        if (size != size_t(-1) && size != n*dim)
+          throw Exception("BlockMatrix::CreateSparseMatrix: incompatible block row or column dimensions");
+        size = n*dim;
+      };
+    rows = size_t(-1);
+    cols = size_t(-1);
+    for (size_t i : Range(h))
+      {
+        blocks[i].SetSize(w);
+        for (size_t j : Range(w))
+          if (mats[i][j])
+            {
+              auto mat = mats[i][j]->CreateSparseMatrix();
+              blocks[i][j] = mat;
+              auto [eh, ew] = mat->EntrySizes();
+              set_size(rows[i+1], mat->Height(), eh);
+              set_size(cols[j+1], mat->Width(), ew);
+              if (mat->AsVector().Size() != mat->NZE()*eh*ew)
+                throw Exception("BlockMatrix::CreateSparseMatrix: compressed entries are not supported");
+              complex_entries |= mat->IsComplex();
+              complex_vectors |= mat->RowFormat().IsComplex() || mat->ColFormat().IsComplex();
+            }
+      }
+    for (auto offsets : { FlatArray<size_t>(rows), FlatArray<size_t>(cols) })
+      {
+        offsets[0] = 0;
+        for (size_t i = 1; i < offsets.Size(); i++)
+          {
+            if (offsets[i] > max_size-offsets[i-1])
+              throw Exception("BlockMatrix::CreateSparseMatrix: matrix too large");
+            offsets[i] += offsets[i-1];
+          }
+      }
+
+    // Count, then fill CSR in block-column order. For lower triangular
+    // storage, the reflected entries arrive in increasing column order.
+    auto flatten = [&] (auto scalar) -> shared_ptr<BaseSparseMatrix>
+      {
+        using T = decltype(scalar);
+        auto visit = [&] (auto emit)
+          {
+            for (size_t i : Range(h))
+              for (size_t j : Range(w))
+                if (auto & mat = blocks[i][j])
+                  {
+                    if (auto * block = dynamic_cast<const S_BaseSparseMatrix<T>*>(mat.get()))
+                      VisitSparseBlock(*block, rows[i], cols[j], emit);
+                    else if (auto * real = dynamic_cast<const S_BaseSparseMatrix<double>*>(mat.get()))
+                      VisitSparseBlock(*real, rows[i], cols[j], emit);
+                    else
+                      throw Exception("BlockMatrix::CreateSparseMatrix: unsupported scalar type");
+                  }
+          };
+
+        Array<int> count(rows.Last());
+        count = 0;
+        visit([&] (size_t r, size_t, T) { count[r]++; });
+        auto result = make_shared<SparseMatrix<T>>(count, cols.Last());
+        if (complex_vectors) result->SetVectorScalar(Complex(0));
+        count = 0;
+        visit([&] (size_t r, size_t c, T value)
+              {
+                int pos = count[r]++;
+                result->GetRowIndices(r)[pos] = int(c);
+                result->GetRowValues(r)[pos] = value;
+              });
+        return result;
+      };
+    return complex_entries ? flatten(Complex(0)) : flatten(0.0);
+  }
+
   void BlockMatrix :: MultAdd (double s, const BaseVector & x, BaseVector & y) const
   {
     auto & bvx = dynamic_cast_BlockVector(x);
