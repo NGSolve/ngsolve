@@ -36,7 +36,8 @@ fi
 CIBW_ENVIRONMENT_PASS_MACOS="NETGEN_VERSION" python3 -m cibuildwheel --platform macos --output-dir wheelhouse
 command -v ccache >/dev/null 2>&1 && ccache -s
 # netgen first since ngsolve pins it, --skip-existing ignores netgen wheels uploaded meanwhile by a netgen pipeline
+# TWINE_PASSWORD is scoped to ngsolve, netgen-mesher needs its own token (CI variable PYPI_TOKEN_NETGEN)
 if [ -d $NETGEN_WHEELHOUSE ]; then
-    python3 -m twine upload --skip-existing $NETGEN_WHEELHOUSE/*.whl
+    TWINE_USERNAME=__token__ TWINE_PASSWORD="${PYPI_TOKEN_NETGEN:?not set}" python3 -m twine upload --skip-existing $NETGEN_WHEELHOUSE/*.whl
 fi
 python3 -m twine upload --skip-existing wheelhouse/*.whl

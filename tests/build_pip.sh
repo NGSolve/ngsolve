@@ -59,7 +59,8 @@ done
 
 # netgen first since ngsolve pins it, --skip-existing ignores netgen wheels uploaded meanwhile by a netgen pipeline
 # (no netgen wheelhouse if netgen's build script found its version on PyPI)
+# TWINE_PASSWORD is scoped to ngsolve, netgen-mesher needs its own token (CI variable PYPI_TOKEN_NETGEN)
 if [ -d $NETGEN_WHEELHOUSE ]; then
-    $PYDIR/twine upload --skip-existing $NETGEN_WHEELHOUSE/netgen_mesher*manylinux*.whl
+    TWINE_USERNAME=__token__ TWINE_PASSWORD="${PYPI_TOKEN_NETGEN:?not set}" $PYDIR/twine upload --skip-existing $NETGEN_WHEELHOUSE/netgen_mesher*manylinux*.whl
 fi
 $PYDIR/twine upload --skip-existing wheelhouse/ngsolve*manylinux*.whl

@@ -80,7 +80,12 @@ foreach ($testdir in @("C:\Python312", "C:\Python313", "C:\Python314", "C:\Pytho
 Invoke-Step { & $python -m pip install -U twine requests-toolbelt urllib3 }
 # netgen first since ngsolve pins it, --skip-existing ignores netgen wheels uploaded meanwhile by a netgen pipeline
 # (no netgen wheelhouse if netgen's build script found its version on PyPI)
+# TWINE_PASSWORD is scoped to ngsolve, netgen-mesher needs its own token (CI variable PYPI_TOKEN_NETGEN)
 if (test-path $netgen_wheelhouse) {
-    Invoke-Step { & $python -m twine upload --skip-existing "$netgen_wheelhouse\*.whl" }
+    if (-not $env:PYPI_TOKEN_NETGEN) { throw "PYPI_TOKEN_NETGEN not set" }
+    $twine_username, $twine_password = $env:TWINE_USERNAME, $env:TWINE_PASSWORD
+    $env:TWINE_USERNAME, $env:TWINE_PASSWORD = "__token__", $env:PYPI_TOKEN_NETGEN
+    try { Invoke-Step { & $python -m twine upload --skip-existing "$netgen_wheelhouse\*.whl" } }
+    finally { $env:TWINE_USERNAME, $env:TWINE_PASSWORD = $twine_username, $twine_password }
 }
 Invoke-Step { & $python -m twine upload --skip-existing wheelhouse\*.whl }
