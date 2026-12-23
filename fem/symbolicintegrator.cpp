@@ -5585,38 +5585,34 @@ namespace ngfem
   }
 
 
+  int SymbolicEnergy :: IntOrder (const FiniteElement & fel) const
+  {
+    int order = 2*fel.Order()+bonus_intorder;
+    auto et = fel.ElementType();
+    if (element_vb == VOL && (et == ET_TRIG || et == ET_TET) && trial_proxies.Size())
+      {
+        int difforder = 99;
+        for (auto proxy : trial_proxies)
+          difforder = min2(difforder, proxy->Evaluator()->DiffOrder());
+        order -= 2*difforder;
+      }
+    return order;
+  }
+
   const IntegrationRule& SymbolicEnergy ::
   GetIntegrationRule (const FiniteElement & fel, LocalHeap & /* lh */) const
   {
-    if (userdefined_intrules[fel.ElementType()]) return *userdefined_intrules[fel.ElementType()];
-
-    int trial_difforder = 99; 
-    for (auto proxy : trial_proxies)
-      trial_difforder = min2(trial_difforder, proxy->Evaluator()->DiffOrder());
-    if (trial_proxies.Size() == 0) trial_difforder = 0;
-    
-    int intorder = 2*fel.Order()+bonus_intorder;
     auto et = fel.ElementType();
-    if (et == ET_TRIG || et == ET_TET)
-      intorder -= 2*trial_difforder;
-    return SelectIntegrationRule (et, intorder);
+    if (userdefined_intrules[et]) return *userdefined_intrules[et];
+    return SelectIntegrationRule (et, IntOrder(fel));
   }
 
   const SIMD_IntegrationRule& SymbolicEnergy ::
-  Get_SIMD_IntegrationRule (const FiniteElement & fel, LocalHeap & lh) const
+  Get_SIMD_IntegrationRule (const FiniteElement & fel, LocalHeap & /* lh */) const
   {
-    if (userdefined_simd_intrules[fel.ElementType()] ) return *userdefined_simd_intrules[fel.ElementType()];
-
-    int trial_difforder = 99; 
-    for (auto proxy : trial_proxies)
-      trial_difforder = min2(trial_difforder, proxy->Evaluator()->DiffOrder());
-    if (trial_proxies.Size() == 0) trial_difforder = 0;
-    
-    int intorder = 2*fel.Order()+bonus_intorder;
     auto et = fel.ElementType();
-    if (et == ET_TRIG || et == ET_TET)
-      intorder -= 2*trial_difforder;
-    return SIMD_SelectIntegrationRule (et, intorder);
+    if (userdefined_simd_intrules[et]) return *userdefined_simd_intrules[et];
+    return SIMD_SelectIntegrationRule (et, IntOrder(fel));
   }
 
 
@@ -5673,7 +5669,7 @@ namespace ngfem
 
                 // all facets in one rule
                 HeapReset hr(lh);
-                auto & ir_vol = AllFacetsSIMDRule (*this, transform, 2*fel.Order()+bonus_intorder, lh);
+                auto & ir_vol = AllFacetsSIMDRule (*this, transform, IntOrder(fel), lh);
                 auto & mir = trafo(ir_vol, lh);
                 AddLinearizedElementMatrix (fel, trafo, mir, elveclin, elmat, lh);
               }
@@ -5728,7 +5724,7 @@ namespace ngfem
             HeapReset hr(lh);
             ngfem::ELEMENT_TYPE etfacet = transform.FacetType (k);
             
-            const IntegrationRule & ir_facet = GetIntegrationRule(etfacet, 2*fel.Order()+bonus_intorder);
+            const IntegrationRule & ir_facet = GetIntegrationRule(etfacet, IntOrder(fel));
             IntegrationRule & ir_facet_vol = transform(k, ir_facet, lh);
             BaseMappedIntegrationRule & mir = trafo(ir_facet_vol, lh);
             // mir.ComputeNormalsAndMeasure (eltype, k);
@@ -6217,7 +6213,7 @@ namespace ngfem
             HeapReset hr(lh);
             ngfem::ELEMENT_TYPE etfacet = transform.FacetType (k);
             
-            const IntegrationRule & ir_facet = GetIntegrationRule(etfacet, 2*fel.Order()+bonus_intorder);
+            const IntegrationRule & ir_facet = GetIntegrationRule(etfacet, IntOrder(fel));
             IntegrationRule & ir_facet_vol = transform(k, ir_facet, lh);
             BaseMappedIntegrationRule & mir = trafo(ir_facet_vol, lh);
             // mir.ComputeNormalsAndMeasure (eltype, k);
@@ -6343,7 +6339,7 @@ namespace ngfem
                     HeapReset hr(lh);
                     ngfem::ELEMENT_TYPE etfacet = transform.FacetType (k);
 
-                    auto & ir_facet = GetSIMDIntegrationRule(etfacet, 2*fel.Order()+bonus_intorder);
+                    auto & ir_facet = GetSIMDIntegrationRule(etfacet, IntOrder(fel));
                     auto & ir_facet_vol = transform(k, ir_facet, lh);
                     auto & mir = trafo(ir_facet_vol, lh);
                     // mir.ComputeNormalsAndMeasure (eltype, k);
@@ -6430,7 +6426,7 @@ namespace ngfem
             HeapReset hr(lh);
             ngfem::ELEMENT_TYPE etfacet = transform.FacetType (k);
             
-            const IntegrationRule & ir_facet = GetIntegrationRule(etfacet, 2*fel.Order()+bonus_intorder);
+            const IntegrationRule & ir_facet = GetIntegrationRule(etfacet, IntOrder(fel));
             IntegrationRule & ir_facet_vol = transform(k, ir_facet, lh);
             BaseMappedIntegrationRule & mir = trafo(ir_facet_vol, lh);
             // mir.ComputeNormalsAndMeasure (eltype, k);
