@@ -267,6 +267,8 @@ namespace ngla
     bool IsSPD () const { return spd; }
     virtual size_t NZE () const override { return nze; }
     virtual tuple<int,int> EntrySizes() const = 0;
+    // Storage of only one triangle is distinct from numerical symmetry.
+    virtual bool IsSymmetricStorage() const { return false; }
 
     virtual shared_ptr<BaseMatrix> DeleteZeroElements(double tol) const override
     {
@@ -714,6 +716,7 @@ namespace ngla
     
     ///
     virtual ~SparseMatrixSymmetric ();
+    bool IsSymmetricStorage() const override { return true; }
     virtual shared_ptr<BaseMatrix> CreateDeviceMatrix () const override;
 
     SparseMatrixSymmetric & operator= (double s)
