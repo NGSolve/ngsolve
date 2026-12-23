@@ -1718,6 +1718,7 @@ namespace ngcore
         x[j] = [&ip,j] (int i) { return ip[i](j); };
       weight = [&ip] (int i) { return ip[i].Weight(); };
       facetnr = ip[0].FacetNr();
+      vb = ip[0].VB();
     }
 
     template <int DIM>
