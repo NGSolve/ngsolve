@@ -122,10 +122,10 @@ public:
 template<typename T>
 void ExportSparseMatrix(py::module m)
 {
-  py::class_<SparseMatrix<T>, shared_ptr<SparseMatrix<T>>, BaseSparseMatrix /*, S_BaseMatrix<typename mat_traits<T>::TSCAL> */ >
+  auto sparse = py::class_<SparseMatrix<T>, shared_ptr<SparseMatrix<T>>, BaseSparseMatrix /*, S_BaseMatrix<typename mat_traits<T>::TSCAL> */ >
     (m, (string("SparseMatrix") + typeid(T).name()).c_str(),
-     "a sparse matrix in CSR storage")
-    .def("__getitem__",
+     "a sparse matrix in CSR storage");
+  sparse.def("__getitem__",
          [](const SparseMatrix<T> & self, py::tuple t)
          {
            size_t row = t[0].cast<size_t>();
@@ -189,7 +189,16 @@ void ExportSparseMatrix(py::module m)
                     << "val.size = " << values.Size() << endl
                     << "colind.size = " << colind.Size() << endl;
              }
-           return py::make_tuple (svalues, colind, first); 
+           if constexpr (is_same_v<TSCAL, float>)
+             {
+               // FlatVector<float> has no Python binding. Keep the matrix alive
+               // for each NumPy view, including separately retained indices.
+               auto owner = py::cast(sp);
+               return py::make_tuple(py::array_t<float>(svalues.Size(), svalues.Addr(0), owner),
+                                     py::array_t<int>(colind.Size(), colind.Data(), owner),
+                                     py::array_t<size_t>(first.Size(), first.Data(), owner));
+             }
+           return py::make_tuple (svalues, colind, first);
          },
          py::return_value_policy::reference_internal)
 
@@ -260,6 +269,66 @@ void ExportSparseMatrix(py::module m)
     .def("__matmul__", [](shared_ptr<SparseMatrix<T>> a, shared_ptr<BaseMatrix> mb)
          ->shared_ptr<BaseMatrix> { return make_shared<ProductMatrix> (a, mb); }, py::arg("mat"))
     ;
+
+  if constexpr (is_same_v<T, double> || is_same_v<T, float> || is_same_v<T, Complex>)
+    sparse.def_static("CreateFromCSR",
+      [] (py::array_t<T, py::array::c_style> values, py::object col_indices, py::object row_offsets,
+          size_t h, size_t w)
+      {
+        PyCheckDim(h, "h");
+        PyCheckDim(w, "w");
+        // Accept both NumPy arrays and the FlatArray views returned by CSR().
+        auto indices = py::array::ensure(col_indices);
+        auto indptr = py::array::ensure(row_offsets);
+        if (!indices || !indptr)
+          throw py::type_error("CSR indices and indptr must be array-like");
+        if (values.ndim() != 1 || indices.ndim() != 1 || indptr.ndim() != 1)
+          throw py::value_error("CSR arrays must be one-dimensional");
+        size_t nze = values.size();
+        PyCheckSize(indices.size(), nze, "indices length");
+        PyCheckSize(indptr.size(), h+1, "indptr length");
+        CheckAllocationSize(h+1, 2*sizeof(size_t), "SparseMatrix");
+        CheckAllocationSize(nze, sizeof(T)+sizeof(int), "SparseMatrix");
+
+        // Validate before narrowing to int. SciPy uses signed indices,
+        // while CSR() returns size_t row offsets.
+        auto integer_array = [] (const py::array & array)
+          {
+            if (array.dtype().kind() != 'i' && array.dtype().kind() != 'u')
+              throw py::type_error("CSR indices and indptr must be integer arrays");
+            return py::array_t<int64_t, py::array::c_style | py::array::forcecast>(array);
+          };
+        auto first = integer_array(indptr);
+        auto cols = integer_array(indices);
+        if (first.data()[0] != 0 || first.data()[h] != values.size())
+          throw py::value_error("CSR offsets must start at zero and end at the number of entries");
+
+        Array<int> counts(h);
+        for (size_t i : Range(h))
+          {
+            auto begin = first.data()[i], end = first.data()[i+1];
+            if (end < begin || end > values.size() || size_t(end-begin) > w)
+              throw py::value_error("Invalid CSR row offsets");
+            counts[i] = int(end-begin);
+          }
+        auto mat = make_shared<SparseMatrix<T>>(counts, w);
+        auto columns = mat->GetColIndices();
+        auto offsets = mat->GetFirstArray();
+        for (size_t i : Range(h))
+          for (size_t k = offsets[i]; k < offsets[i+1]; k++)
+            {
+              auto col = cols.data()[k];
+              PyCheckIndex(col, w, "column index");
+              if (k > offsets[i] && col <= cols.data()[k-1])
+                throw py::value_error("CSR columns must be strictly increasing within each row");
+              columns[k] = int(col);
+            }
+        if (nze)
+          std::copy_n(values.data(), nze, mat->GetValues().Addr(0));
+        return mat;
+      }, py::arg("values"), py::arg("indices"), py::arg("indptr"), py::arg("h"), py::arg("w"),
+      "Copy a scalar matrix from zero-based CSR arrays in CSR() order. "
+      "Column indices must be sorted and unique within each row.");
 
   py::class_<SparseMatrixSymmetric<T>, shared_ptr<SparseMatrixSymmetric<T>>, SparseMatrix<T>>
     (m, (string("SparseMatrixSymmetric") + typeid(T).name()).c_str());
