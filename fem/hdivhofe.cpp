@@ -1,4 +1,5 @@
 #define FILE_HDIVHOFE_CPP
+#define HDIVHOFE_INST_2D
 
 #include <hdivhofe.hpp>
 /*
@@ -435,84 +436,6 @@ namespace ngfem
 
 
 
-  template <ELEMENT_TYPE ET>
-  void HDivHighOrderFE<ET> :: 
-  ComputeNDof()
-  {
-    if (only_ho_div)
-      ndof = hdiv_ndof::Div (ET, order_inner, RT);
-    else
-      {
-        auto [nv, ne, nf, nc] = GetNDofVEFC();
-        ndof = nv+ne+nf+nc;
-      }
-
-    order = 0; 
-    for (int i = 0; i < N_FACET; i++)
-      order = max(order, int(max2(order_facet[i][0], order_facet[i][DIM-2])));
-    for (int j = 0; j < DIM; j++)
-      order = max(order, int(order_inner[j]));
-
-    if (ET != ET_TRIG && ET != ET_TET) order++;
-    if (ET == ET_PYRAMID) order++;
-    if (RT) order++;
-    // the lowest order functions are linear
-    order = max(order, 1);
-  }
-
-
-  template <ELEMENT_TYPE ET>
-  tuple<int,int,int,int> HDivHighOrderFE<ET> :: 
-  GetNDofVEFC() const
-  {
-    int nfacet = N_FACET;
-    for (int i = 0; i < N_FACET; i++)
-      {
-        auto p = order_facet[i];
-        switch (ElementTopology::GetFacetType(ET, i))
-          {
-          case ET_SEGM: nfacet += p[0]; break;
-          case ET_TRIG: nfacet += (p[0]*p[0]+3*p[0])/2; break;
-          default: nfacet += p[0]*p[1] + p[0] + p[1]; break;
-          }
-      }
-    int ninner = hdiv_ndof::Inner (ET, order_inner, RT, ho_div_free);
-    if (DIM == 2) return { 0, nfacet, ninner, 0 };
-    return { 0, 0, nfacet, ninner };
-  }
-
-
-  template <ELEMENT_TYPE ET>
-  void HDivHighOrderFE<ET> :: 
-  GetFacetDofs(int i, Array<int> & dnums) const
-  {
-    dnums.SetSize(0);
-    dnums.Append (i);
-
-    int base = ET_trait<ET>::N_FACET;
-    for (int j = 0; j < ET_trait<ET>::N_FACET; j++)
-      {
-	int nf = 0;
-	switch (ElementTopology::GetFacetType(ET,j))
-	  {
-	  case ET_SEGM: nf = order_facet[j][0]; break;
-	    // case ET_TRIG: nf = (sqr (order_face[0])+3*order_face[0])/2; break;
-	  case ET_TRIG: nf = (order_facet[j][0]+1)*(order_facet[j][0]+2)/2-1; break;
-	  case ET_QUAD: nf = (order_facet[j][0]+1)*(order_facet[j][1]+1)-1; break;
-	  default:
-	    throw Exception("what kind of face is that ?");
-	  }
-	
-	if (i == j)
-	  {
-	    dnums += IntRange (base, base+nf);
-	    // cout << "i = " << i << ", dnums = " << dnums << endl;
-	    return;
-	  }
-	base += nf;
-      }
-    throw Exception("illegal facet index");
-  }
 
 
   //------------------------------------------------------------------------

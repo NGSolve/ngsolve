@@ -593,33 +593,55 @@ namespace ngfem
 
 #ifdef FILE_HDIVHOFE_CPP
 
-#define HDIVHOFE_EXTERN
 #include <thdivfe_impl.hpp>
 #include <hdivhofe_impl.hpp>
 #include <hdivhofefo.hpp>
-
-#else
-
-#define HDIVHOFE_EXTERN extern
 
 #endif
 
 
 namespace ngfem
 {
-  HDIVHOFE_EXTERN template class HDivHighOrderFE<ET_TRIG>;
-  HDIVHOFE_EXTERN template class HDivHighOrderFE<ET_QUAD>;
-  HDIVHOFE_EXTERN template class HDivHighOrderFE<ET_TET>;
-  HDIVHOFE_EXTERN template class HDivHighOrderFE<ET_PRISM>;
-  HDIVHOFE_EXTERN template class HDivHighOrderFE<ET_HEX>;
-  HDIVHOFE_EXTERN template class HDivHighOrderFE<ET_PYRAMID>;
+  // instantiated per element type: hdivhofe.cpp (2D), hdivhofe_tet/prism/hex/pyramid.cpp
+#ifdef HDIVHOFE_INST_2D
+#define HDIVHOFE_EXTERN_2D
+#else
+#define HDIVHOFE_EXTERN_2D extern
+#endif
+#ifdef HDIVHOFE_INST_TET
+#define HDIVHOFE_EXTERN_TET
+#else
+#define HDIVHOFE_EXTERN_TET extern
+#endif
+#ifdef HDIVHOFE_INST_PRISM
+#define HDIVHOFE_EXTERN_PRISM
+#else
+#define HDIVHOFE_EXTERN_PRISM extern
+#endif
+#ifdef HDIVHOFE_INST_HEX
+#define HDIVHOFE_EXTERN_HEX
+#else
+#define HDIVHOFE_EXTERN_HEX extern
+#endif
+#ifdef HDIVHOFE_INST_PYRAMID
+#define HDIVHOFE_EXTERN_PYRAMID
+#else
+#define HDIVHOFE_EXTERN_PYRAMID extern
+#endif
 
-  HDIVHOFE_EXTERN template class T_HDivFiniteElement<HDivHighOrderFE_Shape<ET_TRIG>, ET_TRIG>;
-  HDIVHOFE_EXTERN template class T_HDivFiniteElement<HDivHighOrderFE_Shape<ET_QUAD>, ET_QUAD>;
-  HDIVHOFE_EXTERN template class T_HDivFiniteElement<HDivHighOrderFE_Shape<ET_TET>, ET_TET>;
-  HDIVHOFE_EXTERN template class T_HDivFiniteElement<HDivHighOrderFE_Shape<ET_PRISM>, ET_PRISM>;
-  HDIVHOFE_EXTERN template class T_HDivFiniteElement<HDivHighOrderFE_Shape<ET_HEX>, ET_HEX>;
-  HDIVHOFE_EXTERN template class T_HDivFiniteElement<HDivHighOrderFE_Shape<ET_PYRAMID>, ET_PYRAMID>;
+  HDIVHOFE_EXTERN_2D template class HDivHighOrderFE<ET_TRIG>;
+  HDIVHOFE_EXTERN_2D template class HDivHighOrderFE<ET_QUAD>;
+  HDIVHOFE_EXTERN_TET template class HDivHighOrderFE<ET_TET>;
+  HDIVHOFE_EXTERN_PRISM template class HDivHighOrderFE<ET_PRISM>;
+  HDIVHOFE_EXTERN_HEX template class HDivHighOrderFE<ET_HEX>;
+  HDIVHOFE_EXTERN_PYRAMID template class HDivHighOrderFE<ET_PYRAMID>;
+
+  HDIVHOFE_EXTERN_2D template class T_HDivFiniteElement<HDivHighOrderFE_Shape<ET_TRIG>, ET_TRIG>;
+  HDIVHOFE_EXTERN_2D template class T_HDivFiniteElement<HDivHighOrderFE_Shape<ET_QUAD>, ET_QUAD>;
+  HDIVHOFE_EXTERN_TET template class T_HDivFiniteElement<HDivHighOrderFE_Shape<ET_TET>, ET_TET>;
+  HDIVHOFE_EXTERN_PRISM template class T_HDivFiniteElement<HDivHighOrderFE_Shape<ET_PRISM>, ET_PRISM>;
+  HDIVHOFE_EXTERN_HEX template class T_HDivFiniteElement<HDivHighOrderFE_Shape<ET_HEX>, ET_HEX>;
+  HDIVHOFE_EXTERN_PYRAMID template class T_HDivFiniteElement<HDivHighOrderFE_Shape<ET_PYRAMID>, ET_PYRAMID>;
 }
 
 #endif
