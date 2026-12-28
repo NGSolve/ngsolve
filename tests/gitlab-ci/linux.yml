@@ -45,6 +45,9 @@
 ubuntu_docu_build:
   <<: *ubuntu_docu
   <<: *build_linux
+  retry:
+    max: 1
+    when: script_failure
 
 ubuntu_debug_build:
   <<: *ubuntu_debug
