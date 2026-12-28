@@ -1572,6 +1572,14 @@ template <typename MIP, typename TFA>
   }
 
 
+  // declared in all files, otherwise MSVC instantiates the generic version
+  template<> void HDivHighOrderFE<ET_TRIG> ::
+  CalcNormalShape (const IntegrationPoint & ip, BareSliceVector<> nshape) const;
+  template<> void HDivHighOrderFE<ET_QUAD> ::
+  CalcNormalShape (const IntegrationPoint & ip, BareSliceVector<> nshape) const;
+  template<> void HDivHighOrderFE<ET_TET> ::
+  CalcNormalShape (const IntegrationPoint & ip, BareSliceVector<> nshape) const;
+
 #ifdef HDIVHOFE_INST_2D
   template<>
   void HDivHighOrderFE<ET_TRIG> :: 
