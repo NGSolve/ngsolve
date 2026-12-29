@@ -99,6 +99,16 @@ def test_sparsematrix_access():
     a.Assemble()
     assert abs(a.mat[1,1][0,0] - (reference_values[3])) < 1e-8
 
+def test_condense_large_entries():
+    fes = H1(Mesh(unit_square.GenerateMesh(maxh=1)), order=8)
+    u, v = fes.TnT()
+    val = []
+    for scale in (1, 1e20):
+        a = BilinearForm(scale*(grad(u)*grad(v)+u*v)*dx, condense=True, keep_internal=False).Assemble()
+        val.append(a.mat.AsVector().FV().NumPy()/scale)
+    assert np.abs(val[1]-val[0]).max() < 1e-10*np.abs(val[0]).max()
+
+
 if __name__ == "__main__":
     test_matrix()
     test_matrix_numpy()

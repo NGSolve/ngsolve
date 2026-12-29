@@ -780,7 +780,7 @@ namespace ngbla
   /* **************** LowerLeft *************************** */
 
   // column blocks from the right; each block is one in-place kernel call
-  // with the packed matrix  [ inv(L_bb) - I ; -L(rest,b) inv(L_bb) ]
+  // with the packed matrix  [ inv(L_bb) ; -L(rest,b) inv(L_bb) ]
   template <TRIG_NORMAL NORM, ORDERING ORD>
   void SolveTriangularLL3 (SliceMatrix<double> X, BareSliceMatrix<double,ORD> T)
   {
@@ -815,7 +815,7 @@ namespace ngbla
             }
         for (size_t r = 0; r < BS; r++)
           for (size_t c = 0; c < BS; c++)
-            memb[BS*r+c] = linv[r][c] - ((r == c) ? 1.0 : 0.0);
+            memb[BS*r+c] = linv[r][c];
         for (size_t r = BS; r < n-i; r++)
           for (size_t c = 0; c < BS; c++)
             {
@@ -828,9 +828,9 @@ namespace ngbla
         auto Xrest = X.Cols(i,n);
         size_t j = 0;
         for ( ; j+4 <= m; j+=4)
-          MatKernelMultAB<4,2,ADD> (n-i, &Xrest(j,0), X.Dist(), &memb[0], BS, &Xrest(j,0), X.Dist());
+          MatKernelMultAB<4,2,SET> (n-i, &Xrest(j,0), X.Dist(), &memb[0], BS, &Xrest(j,0), X.Dist());
         for ( ; j+1 <= m; j+=1)
-          MatKernelMultAB<1,2,ADD> (n-i, &Xrest(j,0), X.Dist(), &memb[0], BS, &Xrest(j,0), X.Dist());
+          MatKernelMultAB<1,2,SET> (n-i, &Xrest(j,0), X.Dist(), &memb[0], BS, &Xrest(j,0), X.Dist());
       }
   }
 
@@ -879,7 +879,7 @@ namespace ngbla
   /* **************** UpperRight *************************** */
 
   // column blocks from the left; each block is one in-place kernel call
-  // with the packed matrix  [ -U(0:i,b) inv(U_bb) ; inv(U_bb) - I ]
+  // with the packed matrix  [ -U(0:i,b) inv(U_bb) ; inv(U_bb) ]
   template <TRIG_NORMAL NORM, ORDERING ORD>
   void SolveTriangularUR3 (SliceMatrix<double> X, BareSliceMatrix<double,ORD> T)
   {
@@ -913,13 +913,13 @@ namespace ngbla
             }
         for (size_t r = 0; r < BS; r++)
           for (size_t c = 0; c < BS; c++)
-            memb[BS*(i+r)+c] = uinv[r][c] - ((r == c) ? 1.0 : 0.0);
+            memb[BS*(i+r)+c] = uinv[r][c];
 
         size_t j = 0;
         for ( ; j+4 <= m; j+=4)
-          MatKernelMultAB<4,2,ADD> (i+BS, &X(j,0), X.Dist(), &memb[0], BS, &X(j,i), X.Dist());
+          MatKernelMultAB<4,2,SET> (i+BS, &X(j,0), X.Dist(), &memb[0], BS, &X(j,i), X.Dist());
         for ( ; j+1 <= m; j+=1)
-          MatKernelMultAB<1,2,ADD> (i+BS, &X(j,0), X.Dist(), &memb[0], BS, &X(j,i), X.Dist());
+          MatKernelMultAB<1,2,SET> (i+BS, &X(j,0), X.Dist(), &memb[0], BS, &X(j,i), X.Dist());
       }
 
     // rightmost n % BS columns
