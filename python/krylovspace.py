@@ -522,7 +522,7 @@ record : bool = False
                     return
 
 
-def CG(mat, rhs, pre=None, sol=None, tol=1e-12, maxsteps = 100, printrates = True, plotrates = False, initialize = True, conjugate=False, callback=None, **kwargs):
+def CG(mat, rhs, pre=None, sol=None, tol=1e-12, maxsteps = None, printrates = True, plotrates = False, initialize = True, conjugate=False, callback=None, maxiter=None, **kwargs):
     """preconditioned conjugate gradient method
 
 
@@ -566,6 +566,11 @@ def CG(mat, rhs, pre=None, sol=None, tol=1e-12, maxsteps = 100, printrates = Tru
       Solution vector of the CG method.
 
     """
+    if maxsteps is None:
+        maxsteps = 100 if maxiter is None else maxiter
+    elif maxiter is not None:
+        raise TypeError("specify only one of maxsteps and maxiter")
+
     solver = CGSolver(mat=mat, pre=pre, conjugate=conjugate, tol=tol, maxiter=maxsteps,
                       callback=callback, printrates=printrates, plotrates=plotrates, **kwargs)
     solver.Solve(rhs=rhs, sol=sol, initialize=initialize)
