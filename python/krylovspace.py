@@ -544,8 +544,13 @@ def CG(mat, rhs, pre=None, sol=None, tol=1e-12, maxsteps = None, printrates = Tr
     tol : double
       Tolerance of the residuum. CG stops if tolerance is reached.
 
-    maxsteps : int
-      Number of maximal steps for CG. If the maximal number is reached before the tolerance is reached CG stops.
+    maxsteps : int, optional
+      Deprecated spelling for ``maxiter``. If provided, it sets the maximum
+      number of CG iterations.
+
+    maxiter : int, optional
+      Maximum number of CG iterations. ``maxsteps`` and ``maxiter`` cannot be
+      supplied together.
 
     printrates : bool
       If set to True then the error of the iterations is displayed.
