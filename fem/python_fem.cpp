@@ -1598,15 +1598,6 @@ allow_fail : bool
   
   if(have_numpy)
     {
-      // single entry of a MeshPoint array (numpy.void) evaluates like a MeshPoint, as with pybind11
-      cf_class.def("__call__", [](shared_ptr<CF> self, py::handle p) -> py::object
-         {
-           auto np = py::module_::import_("numpy");
-           if (!py::isinstance(p, np.attr("void")) || !p.attr("dtype").equal(NumpyDtype<MeshPoint>()))
-             throw py::next_overload();
-           NumpyArray<MeshPoint> pts(p);
-           return py::cast(self)(pts(0));
-         });
       cf_class.def("__call__", [](shared_ptr<CF> self, NumpyArray<MeshPoint> points) -> py::object
          {
            auto pts = points.unchecked<1>(); // pts has array access without bounds checks

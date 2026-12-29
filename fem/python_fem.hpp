@@ -5,6 +5,34 @@
 #include <core/register_archive.hpp>
 #include <coefficient.hpp>
 #include <finiteelement.hpp>
+#include <intrule.hpp>
+
+namespace nanobind::detail
+{
+  // entries in a numpy array are numpy.void so we need a type caster to MeshPoint
+  template <> struct type_caster<ngfem::MeshPoint> : type_caster_base<ngfem::MeshPoint>
+  {
+    bool from_python (handle src, uint32_t flags, cleanup_list * cleanup) noexcept
+    {
+      if (type_caster_base::from_python(src, flags, cleanup)) return true;
+      if (!ngstd::have_numpy || !cleanup) return false;
+      try
+        {
+          if (!isinstance(src, module_::import_("numpy").attr("void")) ||
+              !src.attr("dtype").equal(ngcore::NumpyDtype<ngfem::MeshPoint>()))
+            return false;
+          object pnt = nanobind::cast(ngcore::NumpyArray<ngfem::MeshPoint>(src)(0));
+          cleanup->append(pnt.inc_ref().ptr());
+          return type_caster_base::from_python(pnt, flags, cleanup);
+        }
+      catch (...)
+        {
+          PyErr_Clear();
+          return false;
+        }
+    }
+  };
+}
 
 namespace ngfem
 {
