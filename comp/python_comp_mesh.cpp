@@ -7,6 +7,7 @@
 #include "../ngstd/python_ngstd.hpp"
 #include "meshaccess.hpp"
 #include "python_comp.hpp"
+#include "../fem/python_fem.hpp"
 #include "gridfunction.hpp"
 #include "pmltrafo.hpp"
 using namespace ngcomp;

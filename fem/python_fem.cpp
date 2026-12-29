@@ -23,6 +23,28 @@ using ngfem::ELEMENT_TYPE;
 #include "gridfunction.hpp"
 #include "linearform.hpp"
 
+static BaseMappedIntegrationPoint & MapMeshPoint (const MeshPoint & p, Allocator & alloc)
+{
+  auto & trafo = p.mesh->GetTrafo(ElementId(p.vb, p.nr), alloc);
+  IntegrationPoint ip(p.x, p.y, p.z);
+  ip.SetFacetNr(p.facetnr, p.eb);
+  auto & mip = trafo(ip, alloc);
+  if (p.facetnr == -1 || mip.IsComplex()) return mip;
+
+  LocalHeapMem<10000> lh("MapMeshPoint");
+  IntegrationRule ir;
+  ir.Append(ip);
+  auto & facet_mip = trafo(ir, lh)[0];
+  mip.SetMeasure(facet_mip.GetMeasure());
+  Switch<3> (mip.DimSpace()-1, [&] (auto dim)
+    {
+      using MIP = DimMappedIntegrationPoint<dim.value+1>;
+      static_cast<MIP&>(mip).SetNV(static_cast<MIP&>(facet_mip).GetNV());
+      static_cast<MIP&>(mip).SetTV(static_cast<MIP&>(facet_mip).GetTV());
+    });
+  return mip;
+}
+
 // binary input archive that fails cleanly when the data ends early
 class CheckedBinaryInArchive : public BinaryInArchive
 {
@@ -1582,14 +1604,11 @@ allow_fail : bool
                  if(p.nr == -1)
                    throw Exception("Meshpoint not in mesh!");
                  ngcomp::CheckMeshPoint (p);
-                 auto & trafo = p.mesh->GetTrafo(ElementId(p.vb, p.nr), lh);
-                 auto ip = IntegrationPoint(p.x, p.y, p.z);
-                 ip.SetFacetNr(p.facetnr, p.eb);
-                 auto & mip = trafo(ip,lh);
+                 auto & mip = MapMeshPoint(p, lh);
                  if (testout)
                    {
                      testout->precision(16);
-                     *testout << "type trafo = " << typeid(trafo).name() << endl;
+                     *testout << "type trafo = " << typeid(mip.GetTransformation()).name() << endl;
                      *testout << "p = " << p.x << ", " << p.y << ", " << p.z << endl;
                      *testout << "mip = " << mip << endl;
                    }
@@ -2380,8 +2399,7 @@ weights : list
                                       to_string(pnt.z) + ") not in mesh!");
                     }
                     ngcomp::CheckMeshPoint (pnt);
-                    auto& trafo = pnt.mesh->GetTrafo(ElementId(pnt.vb, pnt.nr), global_alloc);
-                    auto& mip = trafo(IntegrationPoint(pnt.x,pnt.y,pnt.z),global_alloc);
+                    auto& mip = MapMeshPoint(pnt, global_alloc);
                     mip.SetOwnsTrafo(true);
                     return &mip;
                   }))
@@ -2517,11 +2535,7 @@ weights : list
            diffop.CheckElement (fel);
            if (diffop.OnlyOnFacets() && mp.vb == diffop.VB() && mp.facetnr == -1)
              throw Exception("operator '" + diffop.Name() + "' can be evaluated only on element facets");
-           auto ei = ElementId(mp.vb, mp.nr);
-           auto& trafo = mp.mesh->GetTrafo(ei, lh);
-           IntegrationPoint ip(mp.x, mp.y, mp.z);
-           auto & mip = trafo(ip, lh);
-           diffop.CalcMatrix (fel, mip, mat, lh);
+           diffop.CalcMatrix (fel, MapMeshPoint(mp, lh), mat, lh);
 
            return Matrix<>(mat); // row-major
          })
