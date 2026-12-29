@@ -1864,6 +1864,8 @@ flags : dict
            }
            if (m->Height() != m->Width())
              throw py::value_error("CreateBlockSmoother: matrix is not square");
+           if (blocktable->Size() == 0)
+             throw py::value_error("CreateBlockSmoother: blocks must not be empty");
            for (size_t i = 0; i < blocktable->Size(); i++)
              for (auto dof : (*blocktable)[i])
                PyCheckIndex(dof, m->Height(), "dof number");
