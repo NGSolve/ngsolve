@@ -1049,6 +1049,8 @@ val : can be one of the following:
 
     .def ("__rsub__", [] (shared_ptr<CF> coef, double val)
           { return make_shared<ConstantCoefficientFunction>(val) - coef; }, py::arg("value"))
+    .def ("__rsub__", [] (shared_ptr<CF> coef, Complex val)
+          { return MakeConstantCoefficientFunction(val) - coef; }, py::arg("value"))
 
     .def ("__mul__", [] (shared_ptr<CF> c1, shared_ptr<CF> c2)
            {
