@@ -522,7 +522,7 @@ record : bool = False
                     return
 
 
-def CG(mat, rhs, pre=None, sol=None, tol=1e-12, maxsteps = 100, printrates = True, plotrates = False, initialize = True, conjugate=False, callback=None, **kwargs):
+def CG(mat, rhs, pre=None, sol=None, tol=1e-12, maxsteps = None, printrates = True, plotrates = False, initialize = True, conjugate=False, callback=None, maxiter=None, **kwargs):
     """preconditioned conjugate gradient method
 
 
@@ -544,8 +544,13 @@ def CG(mat, rhs, pre=None, sol=None, tol=1e-12, maxsteps = 100, printrates = Tru
     tol : double
       Tolerance of the residuum. CG stops if tolerance is reached.
 
-    maxsteps : int
-      Number of maximal steps for CG. If the maximal number is reached before the tolerance is reached CG stops.
+    maxsteps : int, optional
+      Deprecated spelling for ``maxiter``. If provided, it sets the maximum
+      number of CG iterations.
+
+    maxiter : int, optional
+      Maximum number of CG iterations. ``maxsteps`` and ``maxiter`` cannot be
+      supplied together.
 
     printrates : bool
       If set to True then the error of the iterations is displayed.
@@ -566,6 +571,11 @@ def CG(mat, rhs, pre=None, sol=None, tol=1e-12, maxsteps = 100, printrates = Tru
       Solution vector of the CG method.
 
     """
+    if maxsteps is None:
+        maxsteps = 100 if maxiter is None else maxiter
+    elif maxiter is not None:
+        raise TypeError("specify only one of maxsteps and maxiter")
+
     solver = CGSolver(mat=mat, pre=pre, conjugate=conjugate, tol=tol, maxiter=maxsteps,
                       callback=callback, printrates=printrates, plotrates=plotrates, **kwargs)
     solver.Solve(rhs=rhs, sol=sol, initialize=initialize)
